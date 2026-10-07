@@ -5,6 +5,7 @@ __pycache__/
 *.pyo
 output/raw_responses/
 config/config.json
+config/config.json.bak
 config/device_identity.json
 config/scheduler_state.json
 config/report_history.json

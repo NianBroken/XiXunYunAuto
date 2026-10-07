@@ -28,6 +28,63 @@ if str(REPO_ROOT) not in sys.path:
 # 状态查询与测试推送都会重定向标准输出，这里用锁保证同一时间只有一个操作在跑。
 OPERATION_LOCK = threading.Lock()
 
+# 学校列表与签到类型列表的进程内缓存（数据变化极少，重启进程即刷新）。
+_SCHOOL_LIST_CACHE: dict = {"data": None}
+_MARK_LIST_CACHE: dict = {"data": None}
+
+
+def fetch_school_list(refresh: bool = False) -> list[dict]:
+    # 拉取习讯云学校列表并展开为扁平结构：[{"id","name","province"}]。
+    if _SCHOOL_LIST_CACHE["data"] and not refresh:
+        return _SCHOOL_LIST_CACHE["data"]
+    from curl_cffi import requests as curl_requests
+
+    from api.endpoints import (
+        DEFAULT_APP_VERSION,
+        DEFAULT_SYSTEM_VERSION,
+        SCHOOL_MAP_ENDPOINT,
+        build_app_headers,
+    )
+
+    response = curl_requests.get(
+        SCHOOL_MAP_ENDPOINT.url,
+        headers=build_app_headers(DEFAULT_APP_VERSION, DEFAULT_SYSTEM_VERSION),
+        timeout=30,
+        impersonate="safari_ios",
+    )
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("code") != 20000:
+        raise RuntimeError(f"学校接口返回异常: {str(payload)[:200]}")
+    schools: list[dict] = []
+    for province in payload.get("data") or []:
+        if not isinstance(province, dict):
+            continue
+        province_name = str(province.get("name", "")).strip()
+        for school in province.get("list") or []:
+            if not isinstance(school, dict):
+                continue
+            school_id = str(school.get("school_id", "")).strip()
+            school_name = str(school.get("school_name", "")).strip()
+            if school_id and school_name:
+                schools.append(
+                    {"id": school_id, "name": school_name, "province": province_name}
+                )
+    if not schools:
+        raise RuntimeError("学校接口未返回任何学校")
+    _SCHOOL_LIST_CACHE["data"] = schools
+    return schools
+
+
+def fetch_mark_list_cached(config_path: str, refresh: bool = False) -> list[dict]:
+    # 登录账号获取签到类型列表（mark_list），带进程内缓存。
+    if _MARK_LIST_CACHE["data"] and not refresh:
+        return _MARK_LIST_CACHE["data"]
+    import query_status
+
+    marks = query_status.fetch_mark_list(config_path)
+    _MARK_LIST_CACHE["data"] = marks
+    return marks
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="习讯云本地 Web 管理界面")
@@ -91,6 +148,7 @@ def read_editable_config(config_path: str) -> dict:
         "account": {
             key: _spec_value(account.get(key))
             for key in (
+                "school_name",
                 "school_id",
                 "account",
                 "password",
@@ -153,6 +211,7 @@ def save_editable_config(config_path: str, payload: dict) -> None:
 
     account = raw.setdefault("account", {})
     for key in (
+        "school_name",
         "school_id",
         "account",
         "password",
@@ -250,6 +309,13 @@ def save_editable_config(config_path: str, payload: dict) -> None:
     except Exception:
         temp_file.unlink(missing_ok=True)
         raise
+    # 写入前保留一份上一版备份（config.json.bak），误操作时可随时找回。
+    try:
+        config_file.with_suffix(config_file.suffix + ".bak").write_bytes(
+            config_file.read_bytes()
+        )
+    except OSError:
+        pass
     os.replace(temp_file, config_file)
 
 
@@ -310,6 +376,25 @@ class WebUiHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "state": state})
             except Exception as exc:  # noqa: BLE001
                 self._send_json({"ok": False, "error": str(exc)}, status=500)
+            return
+        if path == "/api/schools":
+            try:
+                refresh = "refresh=1" in self.path
+                schools = fetch_school_list(refresh=refresh)
+                self._send_json({"ok": True, "count": len(schools), "schools": schools})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"ok": False, "error": str(exc)}, status=500)
+            return
+        if path == "/api/mark-list":
+            with OPERATION_LOCK:
+                buffer = io.StringIO()
+                try:
+                    refresh = "refresh=1" in self.path
+                    with contextlib.redirect_stdout(buffer):
+                        marks = fetch_mark_list_cached(self._config_path(), refresh=refresh)
+                    self._send_json({"ok": True, "marks": marks})
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"ok": False, "error": str(exc)}, status=500)
             return
         self._send_json({"ok": False, "error": "未知路径"}, status=404)
 

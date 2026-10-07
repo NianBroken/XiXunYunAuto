@@ -134,6 +134,8 @@ INDEX_HTML = r"""<!doctype html>
     padding:0 11px;background:var(--card);border:1px solid var(--border);
     border-radius:var(--radius-sm);font-size:13px;color:var(--text-2);
   }
+  .school-meta{font-size:12px;color:var(--text-3);line-height:1.6}
+  .school-meta b{color:var(--text-2);font-weight:500}
 
   /* ---------- 开关 ---------- */
   .switch{position:relative;display:inline-block;width:36px;height:20px;flex:none;cursor:pointer}
@@ -179,6 +181,8 @@ INDEX_HTML = r"""<!doctype html>
   .panel .panel-title::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--text-3)}
   .panel-sign .panel-title::before{background:var(--primary)}
   .panel-report .panel-title::before{background:#08979c}
+  .sync-link{margin-left:auto;color:var(--primary);font-weight:400;cursor:pointer;user-select:none}
+  .sync-link:hover{text-decoration:underline}
 
   .days{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:12px}
   .days .label{font-size:12px;color:var(--text-3)}
@@ -200,12 +204,6 @@ INDEX_HTML = r"""<!doctype html>
   /* ---------- 提示 ---------- */
   .hint{color:var(--text-3);font-size:12px;margin-top:10px;line-height:1.8}
   .hint b{color:var(--text-2);font-weight:500}
-  .callout{
-    margin-top:12px;padding:8px 14px;border-radius:var(--radius-sm);
-    border:1px solid #91caff;background:var(--primary-soft);
-    color:var(--text-2);font-size:12.5px;line-height:1.8;
-  }
-  .callout b{color:var(--primary)}
 
   /* ---------- 输出控制台 ---------- */
   .console{margin-top:14px;border:1px solid var(--border-2);border-radius:var(--radius-sm);overflow:hidden;background:#fafafa}
@@ -216,9 +214,38 @@ INDEX_HTML = r"""<!doctype html>
     white-space:pre-wrap;word-break:break-all;
   }
 
+  /* ---------- 弹窗（学校选择） ---------- */
+  .modal-mask{
+    position:fixed;inset:0;z-index:60;display:none;align-items:flex-start;justify-content:center;
+    background:rgba(0,0,0,.45);padding:8vh 16px 16px;
+  }
+  .modal-mask.show{display:flex}
+  .modal{
+    width:640px;max-width:100%;max-height:80vh;background:#fff;border-radius:var(--radius);
+    box-shadow:0 12px 32px rgba(0,0,0,.18);display:flex;flex-direction:column;
+    animation:modalIn .18s ease;
+  }
+  @keyframes modalIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+  .modal-head{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:14px 18px;border-bottom:1px solid var(--border-2);font-size:14px;font-weight:600;
+  }
+  .modal-body{padding:14px 18px 16px;display:flex;flex-direction:column;gap:10px;min-height:0}
+  .school-list{overflow:auto;border:1px solid var(--border-2);border-radius:var(--radius-sm);max-height:52vh}
+  .school-item{
+    display:flex;align-items:center;gap:10px;padding:9px 12px;cursor:pointer;font-size:13px;
+    border-bottom:1px solid var(--border-2);transition:background .12s;
+  }
+  .school-item:last-child{border-bottom:0}
+  .school-item:hover{background:#f5f5f5}
+  .school-item .sname{flex:1;color:var(--text)}
+  .school-item .sprov{color:var(--text-3);font-size:12px;flex:none}
+  .school-item .sid{color:var(--text-3);font-size:12px;flex:none;font-variant-numeric:tabular-nums}
+  .school-empty{padding:26px;text-align:center;color:var(--text-3);font-size:13px}
+
   /* ---------- Toast ---------- */
   .toast{
-    position:fixed;top:64px;right:24px;z-index:50;max-width:380px;
+    position:fixed;top:64px;right:24px;z-index:70;max-width:380px;
     padding:9px 14px 9px 34px;background:#fff;border-radius:var(--radius-sm);
     box-shadow:0 6px 16px rgba(0,0,0,.08),0 3px 6px -4px rgba(0,0,0,.12),0 9px 28px 8px rgba(0,0,0,.05);
     font-size:13px;color:var(--text);
@@ -301,17 +328,21 @@ INDEX_HTML = r"""<!doctype html>
       </div>
     </div>
     <div class="grid">
-      <label class="field"><span class="t">学校 ID</span><input type="text" id="acc_school_id" placeholder="优先于学校名称"></label>
+      <label class="field"><span class="t">学校 <em>搜索选择后自动填 ID</em></span>
+        <div style="display:flex;gap:8px">
+          <input type="text" id="acc_school_id" placeholder="学校 ID">
+          <button type="button" class="btn ghost" style="flex:none" onclick="openSchoolPicker()">选择学校</button>
+        </div>
+      </label>
       <label class="field"><span class="t">账号</span><input type="text" id="acc_account"></label>
       <label class="field"><span class="t">密码</span><input type="password" id="acc_password"></label>
       <label class="field"><span class="t">签到地址 <em>留空自动获取</em></span><input type="text" id="acc_address"></label>
       <label class="field"><span class="t">地点名称</span><input type="text" id="acc_address_name"></label>
       <label class="field"><span class="t">经度</span><input type="text" id="acc_longitude"></label>
       <label class="field"><span class="t">纬度</span><input type="text" id="acc_latitude"></label>
-      <label class="field"><span class="t">默认签到类型</span><input type="text" id="sign_target_type" placeholder="上班 / 下班"></label>
-      <label class="field"><span class="t">默认签到值 remark <em>留空自动匹配</em></span><input type="text" id="sign_remark" placeholder="0 / 8…"></label>
+      <label class="field"><span class="t">默认签到类型 <em>用于手动运行 python main.py</em></span><select id="sign_target_type"></select></label>
+      <div class="school-meta" id="schoolPickHint" style="grid-column:1/-1"></div>
     </div>
-    <div class="callout">实测学校 2186:<b>0 = 上班</b>、<b>8 = 下班</b>、2 = 假期。「默认签到类型」用于手动运行 <b>python main.py</b> 时的签到;时间表里的任务各自带类型,互不影响。</div>
   </section>
 
   <section class="card page" id="panel-notify" style="display:none">
@@ -403,6 +434,17 @@ INDEX_HTML = r"""<!doctype html>
 
 </div>
 
+<div class="modal-mask" id="schoolModal">
+  <div class="modal">
+    <div class="modal-head">选择学校<button type="button" class="icon-btn" onclick="closeSchoolPicker()">✕</button></div>
+    <div class="modal-body">
+      <input type="text" id="schoolSearch" placeholder="输入学校名称或 ID 搜索（如：临沂 / 2186）" oninput="renderSchoolResults()" onkeydown="onSchoolSearchKey(event)">
+      <div class="school-meta" id="schoolMeta">正在加载学校列表……</div>
+      <div class="school-list" id="schoolList"></div>
+    </div>
+  </div>
+</div>
+
 <template id="taskTpl">
   <div class="task">
     <div class="task-head">
@@ -433,10 +475,9 @@ INDEX_HTML = r"""<!doctype html>
     </div>
 
     <div class="panel panel-sign t-sign-fields">
-      <p class="panel-title">签到设置</p>
+      <p class="panel-title">签到设置 <span class="sync-link" onclick="syncSignTypes()">同步账号类型</span></p>
       <div class="grid">
-        <label class="field"><span class="t">签到类型</span><input type="text" class="t-sign-type" placeholder="上班 / 下班…"></label>
-        <label class="field"><span class="t">签到值 remark <em>可留空自动匹配</em></span><input type="text" class="t-remark" placeholder="0 / 8…"></label>
+        <label class="field"><span class="t">签到类型</span><select class="t-sign-type"></select></label>
       </div>
     </div>
 
@@ -492,6 +533,155 @@ function switchPanel(name){
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+/* ==================== 学校选择 ==================== */
+let SCHOOLS = null;             // [{id,name,province}]
+let currentSchool = null;       // 已选择学校 {id,name}
+const SCHOOL_LIMIT = 300;       // 单次渲染上限
+
+function updateSchoolHint(){
+  const hint = $('schoolPickHint');
+  const id = $('acc_school_id').value.trim();
+  if (currentSchool && currentSchool.id === id) {
+    hint.innerHTML = '当前学校：<b>' + currentSchool.name + '</b>（ID: ' + id + '）';
+  } else if (id) {
+    hint.textContent = '当前学校 ID：' + id + '（未在列表中校验，点击「选择学校」可搜索确认）';
+  } else {
+    hint.textContent = '未选择学校：点击「选择学校」搜索，或直接填写学校 ID';
+  }
+}
+
+function openSchoolPicker(){
+  $('schoolModal').classList.add('show');
+  const search = $('schoolSearch');
+  search.value = '';
+  search.focus();
+  if (SCHOOLS) { renderSchoolResults(); return; }
+  $('schoolMeta').textContent = '正在加载学校列表……';
+  $('schoolList').innerHTML = '';
+  fetch('/api/schools')
+    .then(res => res.json())
+    .then(data => {
+      if (!data.ok) throw new Error(data.error || '加载失败');
+      SCHOOLS = data.schools;
+      renderSchoolResults();
+    })
+    .catch(err => {
+      $('schoolMeta').textContent = '学校列表加载失败：' + (err.message || err) + '（仍可直接填写学校 ID）';
+    });
+}
+
+function closeSchoolPicker(){ $('schoolModal').classList.remove('show'); }
+
+function renderSchoolResults(){
+  if (!SCHOOLS) return;
+  const keyword = $('schoolSearch').value.trim().toLowerCase();
+  const matched = keyword
+    ? SCHOOLS.filter(s => s.name.toLowerCase().includes(keyword) || s.id === keyword)
+    : SCHOOLS;
+  const list = $('schoolList');
+  list.innerHTML = '';
+  if (keyword) {
+    $('schoolMeta').textContent = '找到 ' + matched.length + ' 所学校'
+      + (matched.length > SCHOOL_LIMIT ? '，先显示前 ' + SCHOOL_LIMIT + ' 所，可输入更多关键字缩小范围' : '');
+  } else {
+    $('schoolMeta').textContent = '共 ' + SCHOOLS.length + ' 所学校，输入学校名称关键字开始搜索';
+  }
+  if (!matched.length) {
+    const empty = document.createElement('div');
+    empty.className = 'school-empty';
+    empty.textContent = '未找到匹配的学校';
+    list.appendChild(empty);
+    return;
+  }
+  matched.slice(0, SCHOOL_LIMIT).forEach(s => {
+    const item = document.createElement('div');
+    item.className = 'school-item';
+    const name = document.createElement('span'); name.className = 'sname'; name.textContent = s.name;
+    const prov = document.createElement('span'); prov.className = 'sprov'; prov.textContent = s.province || '';
+    const sid = document.createElement('span'); sid.className = 'sid'; sid.textContent = 'ID ' + s.id;
+    item.append(name, prov, sid);
+    item.onclick = () => pickSchool(s);
+    list.appendChild(item);
+  });
+}
+
+function pickSchool(school){
+  $('acc_school_id').value = school.id;
+  currentSchool = { id: school.id, name: school.name };
+  updateSchoolHint();
+  closeSchoolPicker();
+  toast('已选择学校：' + school.name + '（ID ' + school.id + '）');
+}
+
+function onSchoolSearchKey(event){
+  if (event.key === 'Enter') {
+    const first = document.querySelector('#schoolList .school-item');
+    if (first) first.click();
+  } else if (event.key === 'Escape') {
+    closeSchoolPicker();
+  }
+}
+
+/* ==================== 签到类型列表 ==================== */
+const DEFAULT_SIGN_TYPES = [
+  {key:'0',value:'上班'},{key:'1',value:'因公外出'},{key:'2',value:'假期'},{key:'3',value:'请假'},
+  {key:'4',value:'轮岗'},{key:'5',value:'回校'},{key:'6',value:'外宿'},{key:'7',value:'在家'},
+  {key:'8',value:'下班'},{key:'9',value:'学习'},{key:'10',value:'毕业设计'},{key:'11',value:'院区轮转'},
+  {key:'13',value:'集训'},{key:'14',value:'休息'},{key:'16',value:'公休'},
+];
+let SIGN_TYPES = DEFAULT_SIGN_TYPES.slice();
+
+function fillSignTypeOptions(select, currentValue, currentRemark){
+  select.innerHTML = '';
+  const items = SIGN_TYPES.slice();
+  if (currentValue && !items.some(t => t.value === currentValue)) {
+    items.push({ key: currentRemark || '', value: currentValue });
+  }
+  items.forEach(t => {
+    const opt = document.createElement('option');
+    opt.value = t.value;
+    opt.dataset.key = t.key;
+    opt.textContent = t.key !== '' ? t.value + '（remark=' + t.key + '）' : t.value;
+    select.appendChild(opt);
+  });
+  if (currentValue) select.value = currentValue;
+}
+
+function refreshAllSignSelects(){
+  const selects = document.querySelectorAll('#sign_target_type, #tasks select.t-sign-type');
+  selects.forEach(select => {
+    const current = select.value;
+    const remark = (select.selectedOptions[0] && select.selectedOptions[0].dataset.key) || '';
+    fillSignTypeOptions(select, current, remark);
+  });
+}
+
+async function syncSignTypes(){
+  toast('正在从账号同步签到类型……');
+  try {
+    const res = await fetch('/api/mark-list?refresh=1');
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '同步失败');
+    SIGN_TYPES = data.marks;
+    refreshAllSignSelects();
+    toast('已同步 ' + SIGN_TYPES.length + ' 个签到类型');
+  } catch (err) {
+    toast('同步失败：' + (err.message || err), false);
+  }
+}
+
+async function loadSignTypes(){
+  try {
+    const res = await fetch('/api/mark-list');
+    const data = await res.json();
+    if (data.ok && Array.isArray(data.marks) && data.marks.length) {
+      SIGN_TYPES = data.marks;
+      refreshAllSignSelects();
+    }
+  } catch (err) { /* 静默失败：保持内置类型列表 */ }
+}
+
+/* ==================== 表单 ==================== */
 function applyConfigToForm(cfg){
   $('configPath').textContent = '配置文件: ' + cfg.path;
   const map = {
@@ -499,7 +689,6 @@ function applyConfigToForm(cfg){
     acc_password: cfg.account.password, acc_address: cfg.account.address,
     acc_address_name: cfg.account.address_name, acc_longitude: cfg.account.longitude,
     acc_latitude: cfg.account.latitude,
-    sign_target_type: cfg.sign.target_type, sign_remark: cfg.sign.remark,
     ntf_push_url: cfg.notification.push_url, ntf_device_key: cfg.notification.device_key,
     ntf_group: cfg.notification.group,
     rep_api_key: cfg.report.api_key, rep_model: cfg.report.model,
@@ -518,6 +707,12 @@ function applyConfigToForm(cfg){
   $('rep_generator').value = cfg.report.generator || 'auto';
   $('sch_enabled').checked = !!cfg.schedule.enabled;
   $('sch_catchup').value = cfg.schedule.catch_up_minutes ?? 30;
+
+  currentSchool = (cfg.account.school_id && cfg.account.school_name)
+    ? { id: cfg.account.school_id.trim(), name: cfg.account.school_name.trim() }
+    : null;
+  updateSchoolHint();
+  fillSignTypeOptions($('sign_target_type'), cfg.sign.target_type, cfg.sign.remark);
   renderTasks(cfg.schedule.tasks || []);
 }
 
@@ -550,8 +745,7 @@ function buildTaskCard(task){
   q('.t-month-day').value = task.month_day ?? 0;
   q('.t-action').value = task.action || 'sign';
   q('.t-enabled').checked = task.enabled !== false;
-  q('.t-sign-type').value = task.sign_type || '';
-  q('.t-remark').value = task.remark || '';
+  fillSignTypeOptions(q('.t-sign-type'), task.sign_type || '', task.remark || '');
   q('.t-business').value = task.business_type || 'day';
   q('.t-theme').value = task.theme || '';
   q('.t-role').value = task.role || '';
@@ -587,6 +781,7 @@ function addTask(){
 function collectTasks(){
   return Array.from(document.querySelectorAll('#tasks .task')).map(node => {
     const q = sel => node.querySelector(sel);
+    const signSelect = q('.t-sign-type');
     return {
       name: q('.t-name').value.trim(),
       enabled: q('.t-enabled').checked,
@@ -594,8 +789,8 @@ function collectTasks(){
       weekday: Array.from(node.querySelectorAll('.t-day:checked')).map(cb => parseInt(cb.value, 10)),
       month_day: parseInt(q('.t-month-day').value || '0', 10),
       action: q('.t-action').value,
-      sign_type: q('.t-sign-type').value.trim(),
-      remark: q('.t-remark').value.trim(),
+      sign_type: signSelect.value.trim(),
+      remark: ((signSelect.selectedOptions[0] && signSelect.selectedOptions[0].dataset.key) || '').trim(),
       business_type: q('.t-business').value,
       role: q('.t-role').value.trim(),
       theme: q('.t-theme').value.trim(),
@@ -610,14 +805,20 @@ function collectTasks(){
 }
 
 function collectConfig(){
+  const signSelect = $('sign_target_type');
+  const schoolId = $('acc_school_id').value.trim();
   return {
     account: {
-      school_id: $('acc_school_id').value, account: $('acc_account').value,
+      school_name: (currentSchool && currentSchool.id === schoolId) ? currentSchool.name : '',
+      school_id: schoolId, account: $('acc_account').value,
       password: $('acc_password').value, address: $('acc_address').value,
       address_name: $('acc_address_name').value, longitude: $('acc_longitude').value,
       latitude: $('acc_latitude').value,
     },
-    sign: { target_type: $('sign_target_type').value, remark: $('sign_remark').value },
+    sign: {
+      target_type: signSelect.value.trim(),
+      remark: ((signSelect.selectedOptions[0] && signSelect.selectedOptions[0].dataset.key) || '').trim(),
+    },
     api: {
       app_version: $('api_app_version').value, platform: $('api_platform').value,
       from_source: 'app', system_version: $('api_system_version').value,
@@ -693,8 +894,12 @@ async function loadState(){
   } catch (err) { setOut('读取失败: ' + err); }
 }
 
+/* 初始化 */
+$('schoolModal').addEventListener('click', e => { if (e.target === e.currentTarget) closeSchoolPicker(); });
+$('acc_school_id').addEventListener('input', updateSchoolHint);
 loadConfig();
 switchPanel('account');
+loadSignTypes();
 </script>
 </body>
 </html>

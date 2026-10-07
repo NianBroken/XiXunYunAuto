@@ -242,5 +242,76 @@ def run_status_query(config_path: str) -> int:
         client.close()
 
 
+def fetch_mark_list(config_path: str) -> list[dict]:
+    # 登录账号并查询签到主页，返回该账号的签到类型列表（mark_list）。
+    # 返回结构：[{"key": "0", "value": "上班"}, ...]，失败时抛出异常。
+    import main as app
+    from api.endpoints import build_app_headers
+
+    environment = app.build_environment()
+    config = app.load_config(config_path, environment.is_github_actions)
+    client, retry_manager, logger = build_services(config)
+    snapshot = app.ExecutionSnapshot(environment_label="类型同步")
+    snapshot.today_text = app.today_text(config.runtime.timezone_name)
+
+    app_version = app.resolve_app_version(config)
+    device_uuid, registration_id, _identity_source = app.resolve_device_identity(config)
+    app_headers = build_app_headers(
+        app_version, config.api.system_version, user_agent=config.api.user_agent
+    )
+    try:
+        school_id = app.resolve_school_id(
+            config, client, retry_manager, logger, snapshot, app_headers
+        )
+        login_result = app.login_account(
+            config,
+            school_id,
+            client,
+            retry_manager,
+            logger,
+            snapshot,
+            app_version,
+            device_uuid,
+            registration_id,
+            app_headers,
+        )
+        app.apply_login_snapshot(login_result, snapshot)
+
+        params = app.build_home_query_params(
+            config, school_id, snapshot, snapshot.token, app_version
+        )
+        home_result = app.query_sign_home(
+            client,
+            retry_manager,
+            logger,
+            snapshot,
+            stage="类型同步",
+            stage_key="mark_sync",
+            params=params,
+            app_headers=app_headers,
+        )
+        data = (
+            home_result.json_body.get("data", {})
+            if isinstance(home_result.json_body, dict)
+            else {}
+        )
+        mark_list = data.get("mark_list") if isinstance(data, dict) else None
+        if not isinstance(mark_list, list) or not mark_list:
+            raise RuntimeError("签到查询接口未返回 mark_list（签到类型列表）")
+        marks: list[dict] = []
+        for item in mark_list:
+            if not isinstance(item, dict):
+                continue
+            value = str(item.get("value", "")).strip()
+            if not value:
+                continue
+            marks.append({"key": str(item.get("key", "")).strip(), "value": value})
+        if not marks:
+            raise RuntimeError("签到类型列表为空")
+        return marks
+    finally:
+        client.close()
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
