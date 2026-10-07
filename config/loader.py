@@ -10,6 +10,7 @@ from typing import Any
 
 from core.models import (
     AccountConfig,
+    ApiConfig,
     NotificationConfig,
     ResolvedConfig,
     SignConfig,
@@ -30,6 +31,13 @@ DEFAULT_RETRY_ATTEMPTS = 3
 DEFAULT_RETRY_INTERVAL_SECONDS = 5
 DEFAULT_SIGN_SUBMIT_DELAY_SECONDS = 3
 DEFAULT_TARGET_SIGN_TYPE = "上班"
+# api 区块的默认值与 ProxyPin10-7_21_04_55.har 中真实客户端保持一致。
+DEFAULT_APP_VERSION = "4.6.76"
+DEFAULT_API_PLATFORM = "1"
+DEFAULT_FROM_SOURCE = "app"
+DEFAULT_SYSTEM_VERSION = "27.0"
+DEFAULT_DEVICE_MODEL = "iPhone"
+DEFAULT_TLS_IMPERSONATE = "safari_ios"
 # 这两个默认环境变量名分别对应整包 Secret JSON 和 GitHub Actions 手动输入的强制推送开关。
 DEFAULT_SECRET_OVERRIDES_ENV_NAME = "XIXUNYUN_SECRET_OVERRIDES_JSON"
 DEFAULT_FORCE_PUSH_ENV_NAME = "XIXUNYUN_FORCE_PUSH"
@@ -61,6 +69,7 @@ def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
     notification_section = _ensure_mapping_value(
         raw_config.get("notification", {}), "notification"
     )
+    api_section = _ensure_mapping_value(raw_config.get("api", {}), "api")
 
     # 这两个环境变量名本身也允许通过配置文件改写。
     secret_overrides_env = str(
@@ -235,7 +244,90 @@ def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
     if not sign_target_type:
         sign_target_type = DEFAULT_TARGET_SIGN_TYPE
         source_map["sign.target_type"] = "default"
-    sign = SignConfig(target_type=sign_target_type)
+    # remark 允许用户绕过 mark_list 匹配，直接指定签到请求里的 remark 值。
+    sign_remark = _resolve_value(
+        sign_section,
+        secret_overrides,
+        ["sign", "remark"],
+        is_github_actions,
+        source_map,
+    )
+    sign = SignConfig(target_type=sign_target_type, remark=sign_remark)
+
+    # api 区块保存模拟真实客户端调用接口时使用的参数。
+    # 这些字段默认值全部来自 HAR 中真实客户端的抓包结果。
+    # 每一项都支持 JSON、整包 Secret JSON 与字段级环境变量三级补值。
+    api = ApiConfig(
+        app_version=_resolve_value_with_default(
+            api_section,
+            secret_overrides,
+            ["api", "app_version"],
+            is_github_actions,
+            source_map,
+            DEFAULT_APP_VERSION,
+        ),
+        platform=_resolve_value_with_default(
+            api_section,
+            secret_overrides,
+            ["api", "platform"],
+            is_github_actions,
+            source_map,
+            DEFAULT_API_PLATFORM,
+        ),
+        from_source=_resolve_value_with_default(
+            api_section,
+            secret_overrides,
+            ["api", "from_source"],
+            is_github_actions,
+            source_map,
+            DEFAULT_FROM_SOURCE,
+        ),
+        system_version=_resolve_value_with_default(
+            api_section,
+            secret_overrides,
+            ["api", "system_version"],
+            is_github_actions,
+            source_map,
+            DEFAULT_SYSTEM_VERSION,
+        ),
+        device_model=_resolve_value_with_default(
+            api_section,
+            secret_overrides,
+            ["api", "device_model"],
+            is_github_actions,
+            source_map,
+            DEFAULT_DEVICE_MODEL,
+        ),
+        uuid=_resolve_value(
+            api_section,
+            secret_overrides,
+            ["api", "uuid"],
+            is_github_actions,
+            source_map,
+        ),
+        registration_id=_resolve_value(
+            api_section,
+            secret_overrides,
+            ["api", "registration_id"],
+            is_github_actions,
+            source_map,
+        ),
+        user_agent=_resolve_value(
+            api_section,
+            secret_overrides,
+            ["api", "user_agent"],
+            is_github_actions,
+            source_map,
+        ),
+        tls_impersonate=_resolve_value_with_default(
+            api_section,
+            secret_overrides,
+            ["api", "tls_impersonate"],
+            is_github_actions,
+            source_map,
+            DEFAULT_TLS_IMPERSONATE,
+        ),
+    )
 
     # 通知请求模板允许保留动态结构，因此会单独走模板合并逻辑。
     # 模板中的动态值来源和层级对象会在这里完成规整，发送阶段只读取最终模板。
@@ -277,7 +369,7 @@ def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
     )
 
     # 所有字段解析完成后再统一做运行前校验，避免主流程进入半配置状态。
-    _validate_config(account, sign, runtime, notification)
+    _validate_config(account, sign, runtime, notification, api)
 
     # 这里返回的配置对象就是主流程唯一使用的配置入口。
     # 原始 JSON、Secret JSON 和环境变量差异都已经折叠成统一结构。
@@ -286,6 +378,7 @@ def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
         runtime=runtime,
         github_secret_overrides_env=secret_overrides_env,
         github_force_push_env=manual_force_push_env,
+        api=api,
         account=account,
         sign=sign,
         notification=notification,
@@ -314,14 +407,14 @@ def resolve_force_push_bootstrap(
     if not force_push_env_name:
         force_push_env_name = DEFAULT_FORCE_PUSH_ENV_NAME
 
-    if is_github_actions:
-        raw_env_value = os.getenv(force_push_env_name, "").strip()
-        if raw_env_value:
-            # 引导阶段只需要尽快拿到一份可用布尔值。
-            # 这里遇到非法文本时会继续回退到 JSON，正式加载阶段再做严格报错。
-            parsed_env_value = _parse_bool_value(raw_env_value)
-            if parsed_env_value is not None:
-                return parsed_env_value
+    # 引导阶段同样支持环境变量优先，本地运行与 GitHub Actions 行为保持一致。
+    raw_env_value = os.getenv(force_push_env_name, "").strip()
+    if raw_env_value:
+        # 引导阶段只需要尽快拿到一份可用布尔值。
+        # 这里遇到非法文本时会继续回退到 JSON，正式加载阶段再做严格报错。
+        parsed_env_value = _parse_bool_value(raw_env_value)
+        if parsed_env_value is not None:
+            return parsed_env_value
 
     parsed_json_value = _parse_bool_value(
         notification_section.get("force_push")
@@ -342,21 +435,22 @@ def resolve_force_push(
 def resolve_force_push_with_source(
     config: ResolvedConfig, is_github_actions: bool
 ) -> tuple[bool, str]:
-    # 强制推送开关在 GitHub Actions 中优先读取手动输入，其次才回退到配置文件里的 force_push。
-    if is_github_actions:
-        # 工作流输入进入进程后统一按小写文本解析，避免大小写差异影响判断结果。
-        raw_value = os.getenv(config.github_force_push_env, "").strip()
-        if raw_value:
-            parsed_value = _parse_bool_value(raw_value)
-            if parsed_value is None:
-                raise ConfigError(
-                    f"环境变量 {config.github_force_push_env} 必须是 true 或 false"
-                )
-            return (
-                parsed_value,
-                f"workflow_input:{config.github_force_push_env}",
+    # 强制推送开关优先读取环境变量（Actions 手动输入 / 本地调试开关），其次回退到配置文件里的 force_push。
+    # 工作流输入进入进程后统一按文本解析，避免大小写差异影响判断结果。
+    raw_value = os.getenv(config.github_force_push_env, "").strip()
+    if raw_value:
+        parsed_value = _parse_bool_value(raw_value)
+        if parsed_value is None:
+            raise ConfigError(
+                f"环境变量 {config.github_force_push_env} 必须是 true 或 false"
             )
-    # 本地运行和未提供工作流输入时，统一沿用配置对象里的 force_push 结果。
+        source_label = (
+            f"workflow_input:{config.github_force_push_env}"
+            if is_github_actions
+            else f"env:{config.github_force_push_env}"
+        )
+        return parsed_value, source_label
+    # 未提供环境变量时，统一沿用配置对象里的 force_push 结果。
     return config.notification.force_push, config.source_map.get(
         "notification.force_push", "json"
     )
@@ -368,7 +462,7 @@ def _resolve_notification_enabled(
     is_github_actions: bool,
     source_map: dict[str, str],
 ) -> bool:
-    # 消息推送开关在 GitHub Actions 中优先读取 Repository Secret，再回退到 JSON。
+    # 消息推送开关优先读取 Repository Secret（仅 Actions），再读取固定环境变量，最后回退到 JSON。
     source_key = "notification.enabled"
     if is_github_actions:
         # 整包 Secret JSON 允许在不改动仓库配置文件的情况下直接覆盖通知开关。
@@ -384,16 +478,16 @@ def _resolve_notification_enabled(
             source_map[source_key] = "secret_json:notification"
             return parsed_override_value
 
-        # 这个环境变量是通知开关的固定兜底入口，不依赖字段级 env_name 配置。
-        raw_env_value = os.getenv(NOTIFICATION_ENABLED_ENV_NAME, "").strip()
-        if raw_env_value:
-            parsed_env_value = _parse_bool_value(raw_env_value)
-            if parsed_env_value is None:
-                raise ConfigError(
-                    f"环境变量 {NOTIFICATION_ENABLED_ENV_NAME} 必须是 true 或 false"
-                )
-            source_map[source_key] = f"env:{NOTIFICATION_ENABLED_ENV_NAME}"
-            return parsed_env_value
+    # 这个环境变量是通知开关的固定兜底入口，本地运行和 GitHub Actions 都支持。
+    raw_env_value = os.getenv(NOTIFICATION_ENABLED_ENV_NAME, "").strip()
+    if raw_env_value:
+        parsed_env_value = _parse_bool_value(raw_env_value)
+        if parsed_env_value is None:
+            raise ConfigError(
+                f"环境变量 {NOTIFICATION_ENABLED_ENV_NAME} 必须是 true 或 false"
+            )
+        source_map[source_key] = f"env:{NOTIFICATION_ENABLED_ENV_NAME}"
+        return parsed_env_value
 
     if "enabled" in notification_section:
         # JSON 中字段存在时，会按布尔值规则严格解析。
@@ -509,16 +603,34 @@ def _resolve_value(
         source_map[source_key] = f"secret_json:{path_parts[0]}"
         return str(override_value).strip()
 
-    if is_github_actions and env_name:
+    if env_name:
         env_value = os.getenv(env_name, "").strip()
         if not _is_blank(env_value):
-            # 字段级环境变量是最后一级补值来源。
+            # 字段级环境变量是最后一级补值来源，本地运行和 GitHub Actions 统一支持。
             source_map[source_key] = f"env:{env_name}"
             return env_value
 
     # 三层来源都没有给出有效值时，统一落成空字符串，并在来源表中标成 empty。
     source_map[source_key] = "empty"
     return ""
+
+
+def _resolve_value_with_default(
+    section: dict[str, Any],
+    secret_overrides: dict[str, Any],
+    path_parts: list[str],
+    is_github_actions: bool,
+    source_map: dict[str, str],
+    default_value: str,
+) -> str:
+    # 在三级补值基础上追加程序默认值：三级来源都为空时使用 HAR 验证过的默认参数。
+    resolved = _resolve_value(
+        section, secret_overrides, path_parts, is_github_actions, source_map
+    )
+    if resolved:
+        return resolved
+    source_map[".".join(path_parts)] = "default"
+    return default_value
 
 
 def _merge_request_template(
@@ -758,6 +870,7 @@ def _validate_config(
     sign: SignConfig,
     runtime: RuntimeOptions,
     notification: NotificationConfig,
+    api: ApiConfig,
 ) -> None:
     # 这里负责最基础的运行前校验，确保主流程拿到的配置至少满足执行前提。
     # 校验目标只覆盖会直接影响主流程执行成败的关键字段，不在这里扩展到展示层偏好项。
@@ -771,6 +884,17 @@ def _validate_config(
         raise ConfigError("密码不能为空")
     if not sign.target_type.strip():
         raise ConfigError("目标签到类型不能为空")
+
+    # 这几个接口层字段会直接拼进请求，缺失时立即报错，避免产生脏请求。
+    for field_name, value in {
+        "api.app_version": api.app_version,
+        "api.platform": api.platform,
+        "api.from_source": api.from_source,
+        "api.system_version": api.system_version,
+        "api.device_model": api.device_model,
+    }.items():
+        if not str(value).strip():
+            raise ConfigError(f"{field_name} 不能为空")
 
     for field_name, value in {
         "longitude": account.longitude,

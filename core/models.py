@@ -67,6 +67,32 @@ class SignConfig:
     # 这个对象保存签到类型匹配规则。
     # target_type 表示要在签到查询接口 mark_list.value 中匹配的签到类型文本。
     target_type: str
+    # remark 表示手动指定的签到类型值。填写后直接跳过 mark_list 匹配过程。
+    remark: str
+
+
+@dataclass(slots=True)
+class ApiConfig:
+    # 这个对象保存接口调用时用于模拟真实客户端的参数。
+    # 这些默认值都来自 ProxyPin10-7_21_04_55.har 中真实客户端的请求特征。
+    # app_version 同时出现在查询参数、表单字段和 User-Agent 中。
+    app_version: str
+    # platform 对应查询参数和表单中的 platform 字段。
+    platform: str
+    # from_source 对应 from 字段，固定为 app。
+    from_source: str
+    # system_version 对应表单 system 字段，同时参与 User-Agent 拼接。
+    system_version: str
+    # device_model 对应表单 model 字段。
+    device_model: str
+    # uuid 对应表单 uuid 字段，留空时由程序随机生成。
+    uuid: str
+    # registration_id 对应表单 registration_id 字段，留空时由程序随机生成。
+    registration_id: str
+    # user_agent 允许完整覆盖 User-Agent，留空时按版本号自动拼接。
+    user_agent: str
+    # tls_impersonate 表示 curl_cffi 使用的 TLS 指纹模板。
+    tls_impersonate: str
 
 
 @dataclass(slots=True)
@@ -95,6 +121,8 @@ class ResolvedConfig:
     github_secret_overrides_env: str
     # github_force_push_env 保存强制推送输入映射的环境变量名。
     github_force_push_env: str
+    # api 保存模拟真实客户端调用接口时使用的参数。
+    api: ApiConfig
     # account 保存账号和位置信息。
     account: AccountConfig
     # sign 保存签到类型匹配规则。

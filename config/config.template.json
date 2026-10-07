@@ -74,11 +74,64 @@
     }
   },
   "sign": {
-    "_comment": "这个区块保存签到类型匹配规则。程序会根据这里给出的签到类型文本，在签到查询接口返回的 mark_list 中寻找对应项。",
+    "_comment": "这个区块保存签到类型匹配规则。程序会先看 remark 是否手动指定；未指定时才会根据 target_type 文本在签到查询接口返回的 mark_list 中寻找对应项。",
     "target_type": {
-      "_comment": "target_type 的 value 表示需要匹配的签到类型文本。程序会找到同一项对应的 key，并把它作为签到请求中的 remark。env_name 表示对应的环境变量名。",
+      "_comment": "target_type 的 value 表示需要匹配的签到类型文本，例如 上班、下班、外出。程序会找到同一项对应的 key，并把它作为签到请求中的 remark。env_name 表示对应的环境变量名。",
       "value": "上班",
       "env_name": "XIXUNYUN_SIGN_TYPE"
+    },
+    "remark": {
+      "_comment": "remark 的 value 表示手动指定的签到类型值。填写后程序跳过 mark_list 匹配，直接使用该值作为签到请求中的 remark；参考项目中常见约定为 0=上班、2=放假。留空表示仍按 target_type 匹配。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_SIGN_REMARK"
+    }
+  },
+  "api": {
+    "_comment": "这个区块保存模拟真实客户端调用接口时使用的参数。默认值全部来自 ProxyPin 抓包（ProxyPin10-7_21_04_55.har）中真实 iOS 客户端的请求特征，一般不需要修改。",
+    "app_version": {
+      "_comment": "app_version 的 value 表示接口版本号，会出现在查询参数、登录表单和 User-Agent 中。留空或填写 auto 时按年份自动推导。env_name 表示对应的环境变量名。",
+      "value": "4.6.76",
+      "env_name": "XIXUNYUN_APP_VERSION"
+    },
+    "platform": {
+      "_comment": "platform 的 value 表示平台标识。HAR 中 iOS 客户端使用 1；部分安卓脚本使用 2（查询参数场景也出现过 android）。env_name 表示对应的环境变量名。",
+      "value": "1",
+      "env_name": "XIXUNYUN_API_PLATFORM"
+    },
+    "from_source": {
+      "_comment": "from_source 的 value 表示请求来源标识，HAR 中固定为 app。env_name 表示对应的环境变量名。",
+      "value": "app",
+      "env_name": "XIXUNYUN_API_FROM"
+    },
+    "system_version": {
+      "_comment": "system_version 的 value 表示系统版本，会出现在登录表单 system 字段和 User-Agent 中。env_name 表示对应的环境变量名。",
+      "value": "27.0",
+      "env_name": "XIXUNYUN_API_SYSTEM"
+    },
+    "device_model": {
+      "_comment": "device_model 的 value 表示设备型号，会出现在登录表单 model 字段中。env_name 表示对应的环境变量名。",
+      "value": "iPhone",
+      "env_name": "XIXUNYUN_API_MODEL"
+    },
+    "uuid": {
+      "_comment": "uuid 的 value 表示设备 UUID。留空时程序每次运行都会随机生成一个，避免长期复用同一设备指纹。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_API_UUID"
+    },
+    "registration_id": {
+      "_comment": "registration_id 的 value 表示推送注册 ID。留空时程序每次运行都会随机生成一个。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_API_REGISTRATION_ID"
+    },
+    "user_agent": {
+      "_comment": "user_agent 的 value 允许完整覆盖请求头中的 User-Agent。留空时按 saas/{app_version} (iPhone; iOS {system_version}; Scale/3.00) 自动拼接。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_API_USER_AGENT"
+    },
+    "tls_impersonate": {
+      "_comment": "tls_impersonate 的 value 表示 curl_cffi 使用的 TLS 指纹模板。HAR 抓包来自 iOS 客户端，因此默认 safari_ios。env_name 表示对应的环境变量名。",
+      "value": "safari_ios",
+      "env_name": "XIXUNYUN_API_TLS_IMPERSONATE"
     }
   },
   "notification": {

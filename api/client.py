@@ -5,24 +5,38 @@ from __future__ import annotations
 import os
 import json
 import subprocess
+import typing
 from typing import Any
 from urllib.parse import urlencode
 
 from curl_cffi import requests as curl_requests
+from curl_cffi.requests.impersonate import BrowserTypeLiteral
 
 from api.endpoints import EndpointDefinition
 from core.models import ApiCallResult
 from support.response_recorder import ResponseRecorder
 
 
+# 这里列出当前 curl_cffi 版本支持的 TLS 指纹模板，用于构建时校验配置中的模板是否可用。
+_VALID_IMPERSONATIONS = set(typing.get_args(BrowserTypeLiteral))
+
+
 class ApiClient:
     # 所有业务接口请求都通过这个对象发出。
     # 当前实现不保留长连接 Session，目的是减少连接复用把偶发 TLS 抖动持续放大的情况。
     def __init__(
-        self, timeout_seconds: int, response_recorder: ResponseRecorder
+        self,
+        timeout_seconds: int,
+        response_recorder: ResponseRecorder,
+        tls_impersonate: str = "chrome124",
     ) -> None:
         self.timeout_seconds = timeout_seconds
         self.response_recorder = response_recorder
+        # 传入的模板不在支持列表时直接清空，请求会退化为普通 TLS 握手而不是运行时报错。
+        requested_impersonation = (tls_impersonate or "").strip()
+        if requested_impersonation and requested_impersonation not in _VALID_IMPERSONATIONS:
+            requested_impersonation = ""
+        self.tls_impersonate = requested_impersonation
 
     def request(
         self,
@@ -44,16 +58,19 @@ class ApiClient:
 
         try:
             # 主请求路径会直接通过 curl_cffi 发起。
-            response = curl_requests.request(
-                method=endpoint.method,
-                url=endpoint.url,
-                headers=request_headers,
-                params=params,
-                data=data,
-                timeout=self.timeout_seconds,
-                impersonate="chrome124",
-                allow_redirects=True,
-            )
+            # 参考 HAR 中真实客户端为 iOS 应用，默认使用 safari_ios 的 TLS 指纹模板。
+            request_kwargs: dict[str, Any] = {
+                "method": endpoint.method,
+                "url": endpoint.url,
+                "headers": request_headers,
+                "params": params,
+                "data": data,
+                "timeout": self.timeout_seconds,
+                "allow_redirects": True,
+            }
+            if self.tls_impersonate:
+                request_kwargs["impersonate"] = self.tls_impersonate
+            response = curl_requests.request(**request_kwargs)
             raw_text = response.text
             parsed_json = None
             try:

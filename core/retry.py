@@ -44,7 +44,8 @@ class RetryManager:
             if attempt == self.attempt_limit:
                 # 达到最后一次尝试后不再等待，直接把最后一次结果交给调用方处理。
                 self.logger.error(
-                    stage, f"已达到最大执行次数 3 次，最后失败原因: {reason}"
+                    stage,
+                    f"已达到最大执行次数 {self.attempt_limit} 次，最后失败原因: {reason}",
                 )
                 return result
 

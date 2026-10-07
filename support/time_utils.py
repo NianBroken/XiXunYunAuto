@@ -33,6 +33,12 @@ def today_text(timezone_name: str) -> str:
     return now_in_timezone(timezone_name).strftime("%Y-%m-%d")
 
 
+def current_month_text(timezone_name: str) -> str:
+    # 签到查询接口要求 month_date 形如 2026-10，月份不补前导零（参考 HAR 与参考项目）。
+    moment = now_in_timezone(timezone_name)
+    return f"{moment.year}-{moment.month}"
+
+
 def format_unix_timestamp(
     timestamp_value: str | int | float, timezone_name: str, time_format: str
 ) -> str:

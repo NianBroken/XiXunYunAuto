@@ -4,7 +4,10 @@
 
 ## 简介
 
-这是一个为“习讯云”App 实现每日自动签到的项目，既可以在 GitHub Actions 云端运行，也可以在本地运行。程序运行后，会向手机推送签到结果。
+这是一个为“习讯云”App 实现每日自动签到的项目，**本地 Python 运行优先**，也支持 GitHub Actions 云端运行。程序运行后，会向手机推送签到结果。
+
+请求结构已按 `ProxyPin10-7_21_04_55.har`（iOS 客户端 4.6.76 抓包）逐字段核对对齐，
+核对与修复明细见 [docs/HAR核对记录.md](./docs/HAR核对记录.md)。
 
 在 GitHub Actions 云端运行时，即使电脑或手机没有网络，或者处于关机状态，程序仍然能够每天自动完成签到。
 
@@ -18,6 +21,116 @@
 
 4. 向手机推送签到结果。
 
+5. 本地一键运行脚本（`run_local.bat`）与本地状态自查工具（`query_status.py`）。
+
+6. AI 实习报告（周报/月报）自动生成与提交（`ai_report.py`，含 Gemini 与离线模板两种生成方式）。
+
+## 本地运行（推荐）
+
+### 环境要求
+
+- Python 3.10 或更高版本（Windows / macOS / Linux 均可）。
+
+### 运行步骤
+
+1. 获取本项目代码：
+
+   ```bash
+   git clone https://github.com/NianBroken/XiXunYunAuto.git
+   cd XiXunYunAuto
+   ```
+
+2. 安装依赖：
+
+   ```bash
+   python -m pip install -r requirements.txt
+   ```
+
+3. 编辑 `config/config.json`，填写账号信息（**只需要填这几个字段即可**）：
+
+   | 字段 | 说明 |
+   | ---- | ---- |
+   | `account.school_name.value` | 学校全称（与下方 `school_id` 二选一） |
+   | `account.school_id.value` | 学校 ID（填写后跳过学校查询接口） |
+   | `account.account.value` | 习讯云账号 |
+   | `account.password.value` | 习讯云密码 |
+
+   地址、经纬度和签到类型默认留空即可：程序会自动从签到查询接口获取首次签到位置，
+   并在 `mark_list` 中自动匹配 `sign.target_type`（默认“上班”）。
+   需要固定地点或类型时，再填写 `account.address` / `account.longitude` / `account.latitude` /
+   `sign.remark` 等字段。
+
+4. 运行签到：
+
+   ```bash
+   python main.py
+   ```
+
+   Windows 用户也可以直接双击 `run_local.bat`（会自动安装依赖并执行）。
+
+5. 设置每天自动运行（可选）：
+
+   - Windows：任务计划程序 → 创建基本任务 → 触发器“每天” → 操作“启动程序”选择 `run_local.bat`；
+   - Linux/macOS：`crontab -e` 添加一行，例如每天 8:00 执行：
+     `0 8 * * * cd /path/to/XiXunYunAuto && python main.py >> sign.log 2>&1`
+
+### 本地环境变量（可选）
+
+本地运行时同样支持字段级环境变量覆盖（JSON 留空时生效），例如：
+
+```powershell
+$env:XIXUNYUN_ACCOUNT = "2971802058"
+$env:XIXUNYUN_PASSWORD = "Y3xhaCkb5PZ4"
+$env:XIXUNYUN_NOTIFICATION_ENABLED = "true"
+$env:XIXUNYUN_PUSH_DEVICE_KEY = "J65KWMBfyDh3YPLpcvm8"
+python main.py
+```
+
+## 本地工具
+
+### 1. 状态自查（不发起签到）
+
+只做登录 + 签到主页查询，用于核对账号是否可登录、今天是否已签到、
+签到类型 `mark_list`（key → value）映射以及签到资源信息：
+
+```bash
+python query_status.py
+```
+
+输出示例（节选）：
+
+```text
+今日是否已签到: 否
+本月签到次数  : 12
+连续签到天数  : 5
+签到类型映射（mark_list，key -> value）：
+  0 -> 上班
+  2 -> 放假
+```
+
+### 2. AI 实习报告（周报/月报）
+
+流程与 `xixunyunsign` 的自动报告命令一致：登录 → 上传图片附件 → AI 生成内容 → 提交报告。
+
+```bash
+# 月报（Gemini 生成）
+python ai_report.py --role "Java 后端开发实习生" --month 2 \
+  --start-date 2026/09/01 --end-date 2026/09/30 \
+  --image ./report.jpg --api-key <你的 Gemini API Key>
+
+# 周报（离线模板生成，不调用 AI）
+python ai_report.py --role "前端开发实习生" --business-type week \
+  --start-date 2026/09/22 --end-date 2026/09/28
+
+# 只生成和打印载荷，不真正提交
+python ai_report.py --role "测试实习生" --dry-run
+```
+
+- 使用的账号即 `config/config.json` 中配置的账号；
+- `--business-type` 默认 `month`（月报），按学校要求可尝试 `week`（周报）；
+- 未提供 `--api-key` 时使用内置离线模板生成内容；
+- 日期格式为 `2026/09/01`，省略时按月或最近 7 天自动推算。
+
 ## 推送服务
 
 默认使用 [Bark](https://bark.day.app/#/tutorial) 推送服务。
@@ -26,7 +139,7 @@
 
 签到成功或失败时，程序会向手机推送通知；程序本身发生异常时，也会向手机推送通知；重复签到时，不会向手机推送通知。
 
-## 使用方法
+## GitHub Actions 云端运行
 
 ### 1. [Fork](https://github.com/NianBroken/XiXunYunAuto/fork "Fork") 本仓库
 
@@ -73,6 +186,12 @@
 | XIXUNYUN_NOTIFICATION_ENABLED | true                                         | 启用推送功能   |
 | XIXUNYUN_PUSH_DEVICE_KEY      | J65KWMBfyDh3YPLpcvm8                         | 推送服务 Key |
 
+> 可选：如需调整模拟客户端的接口参数（版本号、平台、UA、TLS 指纹等）或手动指定签到类型值，
+> 可通过 `XIXUNYUN_APP_VERSION`、`XIXUNYUN_API_PLATFORM`、`XIXUNYUN_API_SYSTEM`、
+> `XIXUNYUN_API_MODEL`、`XIXUNYUN_API_UUID`、`XIXUNYUN_API_REGISTRATION_ID`、
+> `XIXUNYUN_API_USER_AGENT`、`XIXUNYUN_API_TLS_IMPERSONATE`、`XIXUNYUN_SIGN_REMARK` 覆盖，
+> 或直接修改 `config/config.json` 的 `api` 与 `sign` 区块（默认值已按 HAR 对齐，一般无需修改）。
+
 ### 4. 开启 Actions
 
 `Actions` → `I understand my workflows, go ahead and enable them` → `XiXunYunSignin` → `Enable workflow`
@@ -84,6 +203,13 @@
 _若程序正常运行且未报错，此后程序会在每天 UTC+8 的 08:00 自动执行签到。_
 
 _找到 `.github\workflows\main.yml`，按照注释要求设置不同的 cron，即可修改自动签到时间。_
+
+## HAR 核对记录
+
+抓包文件 `ProxyPin10-7_21_04_55.har` 与代码的逐项核对结果、修复明细、
+参考项目（`xixunyunsign`、`xixunyun-b`、`xixunyun-sign`）交叉验证结论，见：
+
+- [docs/HAR核对记录.md](./docs/HAR核对记录.md)
 
 ## 许可证
 

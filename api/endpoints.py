@@ -1,8 +1,18 @@
-# 这个模块集中维护习讯云接口的静态定义。
+# 这个模块集中维护习讯云接口的静态定义，以及和真实客户端一致的请求头构造规则。
 # 请求方法、接口地址、默认请求头和请求体类型都只在这里声明，业务层只负责读取结果。
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+# 这几个默认值直接对齐 ProxyPin10-7_21_04_55.har 中真实 iOS 客户端的请求特征。
+# 客户端版本会同时出现在 URL 查询参数、POST 表单和 User-Agent 中。
+DEFAULT_APP_VERSION = "4.6.76"
+DEFAULT_SYSTEM_VERSION = "27.0"
+# 参考 HAR：iOS 客户端查询参数 platform=1，表单 platform=1。
+DEFAULT_PLATFORM = "1"
+DEFAULT_FROM_SOURCE = "app"
+# Android 包名（登录表单 app_id 字段）。
+APP_PACKAGE_ID = "cn.vanber.xixunyun.saas"
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,28 +30,35 @@ class EndpointDefinition:
     headers: dict[str, str]
 
 
-MOBILE_DEFAULT_HEADERS = {
-    # 这一组请求头用来模拟移动端 WebView，尽量贴近真实手机客户端的访问特征。
-    "User-Agent": (
-        "Mozilla/5.0 "
-        "(Linux; Android 13; 22101316C Build/TQ3A.230901.001; wv) "
-        "AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 "
-        "Mobile Safari/537.36"
-    ),
-    "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "zh-CN,zh;q=0.9",
-    "Connection": "keep-alive",
-}
+def build_app_user_agent(app_version: str, system_version: str) -> str:
+    # 参考 HAR 中真实 iOS 客户端的 User-Agent 形态。
+    # 形如：saas/4.6.76 (iPhone; iOS 27.0; Scale/3.00)
+    return f"saas/{app_version} (iPhone; iOS {system_version}; Scale/3.00)"
 
 
-FORM_POST_HEADERS = {
-    # 表单类 POST 接口会在默认移动端请求头基础上追加内容类型和来源页信息。
-    **MOBILE_DEFAULT_HEADERS,
-    "Content-Type": "application/x-www-form-urlencoded",
-    "Origin": "https://api.xixunyun.com",
-    "Referer": "https://api.xixunyun.com/",
-}
+def build_app_headers(
+    app_version: str,
+    system_version: str,
+    content_type: str | None = None,
+    user_agent: str = "",
+) -> dict[str, str]:
+    # 这套请求头对应 HAR 中 iOS 客户端发出的全部关键头部。
+    # 表单类请求会额外带上 Content-Type；GET 请求则不携带该头部。
+    headers = {
+        "User-Agent": user_agent or build_app_user_agent(app_version, system_version),
+        "Accept": "*/*",
+        "Accept-Language": "zh-Hans-CN;q=1",
+        "Connection": "keep-alive",
+    }
+    if content_type:
+        headers["Content-Type"] = content_type
+    return headers
+
+
+# 学校查询接口不使用任何鉴权参数，只保留最基础的访问特征。
+MOBILE_DEFAULT_HEADERS = build_app_headers(
+    DEFAULT_APP_VERSION, DEFAULT_SYSTEM_VERSION
+)
 
 
 SCHOOL_MAP_ENDPOINT = EndpointDefinition(
@@ -60,7 +77,7 @@ LOGIN_ENDPOINT = EndpointDefinition(
     method="POST",
     url="https://api.xixunyun.com/login/api",
     body_type="form",
-    headers=FORM_POST_HEADERS,
+    headers={**MOBILE_DEFAULT_HEADERS, "Content-Type": "application/x-www-form-urlencoded"},
 )
 
 
@@ -80,17 +97,30 @@ SIGN_SUBMIT_ENDPOINT = EndpointDefinition(
     method="POST",
     url="https://api.xixunyun.com/signin_rsa",
     body_type="form",
-    headers=FORM_POST_HEADERS,
+    headers={**MOBILE_DEFAULT_HEADERS, "Content-Type": "application/x-www-form-urlencoded"},
 )
 
 
-def build_login_version(current_year: int | None) -> str:
-    # 登录接口要求携带 version 参数，这里统一根据年份推导对应值。
-    if current_year is None:
-        return "6.0.0"
-    if current_year <= 2026:
-        return "5.2.0"
+def build_common_app_params(
+    platform: str, from_source: str, app_version: str, school_id: str
+) -> dict[str, str]:
+    # 参考 HAR，三个业务接口的 URL 查询参数都带有这一组公共字段。
+    return {
+        "platform": platform,
+        "from": from_source,
+        "school_id": school_id,
+        "version": app_version,
+    }
 
-    # 2026 年之后的版本号会按既有规则逐年递增。
-    version_number = 5.2 + (current_year - 2026) * 0.5
-    return f"{version_number:.1f}.0"
+
+def build_login_version(current_year: int | None) -> str:
+    # 兼容入口：当配置把 api.app_version 设置为 auto 时，按年份推导版本号历史区间。
+    # 新版本默认直接使用 HAR 验证过的 4.6.76，不再依赖这里的结果。
+    if current_year is None:
+        return DEFAULT_APP_VERSION
+    if current_year <= 2026:
+        return DEFAULT_APP_VERSION
+
+    # 2026 年之后的版本号会按既有规则逐年递增（仅作为 auto 模式的粗略回退）。
+    version_number = 4.9 + (current_year - 2026) * 0.1
+    return f"{version_number:.2f}"

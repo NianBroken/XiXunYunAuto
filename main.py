@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 import os
+import secrets
 import time
 import traceback
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from api.client import ApiClient, format_business_error
 from api.endpoints import (
+    APP_PACKAGE_ID,
     LOGIN_ENDPOINT,
     SCHOOL_MAP_ENDPOINT,
     SIGN_HOME_ENDPOINT,
     SIGN_SUBMIT_ENDPOINT,
+    build_app_headers,
+    build_common_app_params,
     build_login_version,
 )
 from config.loader import (
     ConfigError,
+    DEFAULT_APP_VERSION,
     load_config,
     resolve_force_push_bootstrap,
     resolve_force_push_with_source,
@@ -37,9 +43,11 @@ from messaging.message_builder import DEFAULT_TITLES, build_message
 from messaging.notifier import send_notification
 from messaging.summary_builder import build_summary
 from security.location_encryptor import encrypt_coordinate
+from support.address_utils import extract_province_city, format_coordinate_plaintext
 from support.logging_utils import RunLogger
 from support.response_recorder import ResponseRecorder
 from support.time_utils import (
+    current_month_text,
     format_datetime,
     now_in_timezone,
     parse_sign_history_items,
@@ -80,12 +88,30 @@ def main() -> int:
             console_truncate=config.runtime.response_console_truncate,
         )
         api_client = ApiClient(
-            config.runtime.request_timeout_seconds, response_recorder
+            config.runtime.request_timeout_seconds,
+            response_recorder,
+            config.api.tls_impersonate,
         )
         retry_manager = RetryManager(
             config.runtime.retry_attempts,
             config.runtime.retry_interval_seconds,
             logger,
+        )
+
+        # 参考 HAR 复刻真实客户端的接口特征：解析实际使用的版本号并生成一次性设备标识。
+        # uuid 与 registration_id 只在配置留空时随机生成，每次运行都不同，避免长期复用同一设备指纹。
+        app_version = resolve_app_version(config)
+        device_uuid = config.api.uuid or str(uuid.uuid4()).upper()
+        registration_id = config.api.registration_id or secrets.token_hex(10)
+        if not config.api.uuid:
+            # 自动生成的值在来源表中标记为程序默认值，避免 Summary 显示成“未提供”。
+            config.source_map["api.uuid"] = "default"
+        if not config.api.registration_id:
+            config.source_map["api.registration_id"] = "default"
+        app_headers = build_app_headers(
+            app_version,
+            config.api.system_version,
+            user_agent=config.api.user_agent,
         )
 
         # 这些快照字段会被消息推送和 Summary 反复复用，所以会在流程最前面统一补齐。
@@ -114,13 +140,22 @@ def main() -> int:
 
         # 学校 ID 缺失时访问学校查询接口，已有值时直接沿用配置结果。
         school_id = resolve_school_id(
-            config, api_client, retry_manager, logger, snapshot
+            config, api_client, retry_manager, logger, snapshot, app_headers
         )
         snapshot.school_id = school_id
 
         # 登录阶段负责拿到 token、用户资料和积分信息，后续接口调用和推送内容都依赖这些结果。
         login_result = login_account(
-            config, school_id, api_client, retry_manager, logger, snapshot
+            config,
+            school_id,
+            api_client,
+            retry_manager,
+            logger,
+            snapshot,
+            app_version,
+            device_uuid,
+            registration_id,
+            app_headers,
         )
         apply_login_snapshot(login_result, snapshot)
 
@@ -132,7 +167,10 @@ def main() -> int:
             snapshot,
             stage="首次签到查询",
             stage_key="initial_query",
-            token=snapshot.token,
+            params=build_home_query_params(
+                config, school_id, snapshot, snapshot.token, app_version
+            ),
+            app_headers=app_headers,
         )
         initial_query_details = parse_sign_home(
             initial_sign_home,
@@ -170,8 +208,11 @@ def main() -> int:
             retry_manager=retry_manager,
             logger=logger,
             snapshot=snapshot,
-            token=snapshot.token,
+            submit_params=build_submit_query_params(
+                config, school_id, snapshot.token, app_version
+            ),
             sign_payload=sign_payload,
+            app_headers=app_headers,
         )
         apply_sign_submit_snapshot(sign_submit_result, snapshot)
 
@@ -192,7 +233,10 @@ def main() -> int:
             snapshot,
             stage="签到后验证",
             stage_key="verify_query",
-            token=snapshot.token,
+            params=build_home_query_params(
+                config, school_id, snapshot, snapshot.token, app_version
+            ),
+            app_headers=app_headers,
         )
         verify_query_details = parse_sign_home(
             verify_sign_home,
@@ -365,6 +409,16 @@ def build_config_source_lines(
         "account.longitude",
         "account.latitude",
         "sign.target_type",
+        "sign.remark",
+        "api.app_version",
+        "api.platform",
+        "api.from_source",
+        "api.system_version",
+        "api.device_model",
+        "api.uuid",
+        "api.registration_id",
+        "api.user_agent",
+        "api.tls_impersonate",
         "notification.enabled",
         "notification.force_push",
         "notification.request.url",
@@ -415,6 +469,16 @@ def describe_source_key(source_key: str) -> str:
         "account.longitude": "经度",
         "account.latitude": "纬度",
         "sign.target_type": "目标签到类型",
+        "sign.remark": "签到类型值(remark)",
+        "api.app_version": "接口版本号",
+        "api.platform": "平台标识",
+        "api.from_source": "来源标识",
+        "api.system_version": "系统版本",
+        "api.device_model": "设备型号",
+        "api.uuid": "设备 UUID",
+        "api.registration_id": "推送注册 ID",
+        "api.user_agent": "自定义 User-Agent",
+        "api.tls_impersonate": "TLS 指纹模板",
         "notification.enabled": "消息推送开关",
         "notification.force_push": "强制推送开关",
         "notification.request.url": "消息推送地址",
@@ -600,6 +664,7 @@ def resolve_school_id(
     retry_manager: RetryManager,
     logger: RunLogger,
     snapshot: ExecutionSnapshot,
+    app_headers: dict[str, str],
 ) -> str:
     # 学校 ID 已存在时会直接跳过学校查询接口，严格遵守配置优先规则。
     if config.account.school_id:
@@ -619,7 +684,9 @@ def resolve_school_id(
 
     def action(_: int) -> ApiCallResult:
         # 学校查询接口不依赖额外参数，会直接请求完整学校映射列表。
-        return api_client.request(SCHOOL_MAP_ENDPOINT, stage="学校 ID 获取")
+        return api_client.request(
+            SCHOOL_MAP_ENDPOINT, stage="学校 ID 获取", headers=app_headers
+        )
 
     def should_retry(result: ApiCallResult) -> tuple[bool, str]:
         # 只有拿到成功业务码并且能精确匹配学校名称时，才算本阶段成功。
@@ -677,6 +744,56 @@ def find_school_id(json_body: dict | None, target_school_name: str) -> str:
     return ""
 
 
+def resolve_app_version(config: ResolvedConfig) -> str:
+    # api.app_version 支持 auto 模式：auto 时按年份推导版本号，否则直接使用配置值。
+    # 默认值来自 HAR 中真实客户端当前使用的 4.6.76。
+    configured = config.api.app_version.strip()
+    if configured.lower() == "auto":
+        try:
+            return build_login_version(
+                now_in_timezone(config.runtime.timezone_name).year
+            )
+        except Exception:
+            return DEFAULT_APP_VERSION
+    return configured or DEFAULT_APP_VERSION
+
+
+def build_home_query_params(
+    config: ResolvedConfig,
+    school_id: str,
+    snapshot: ExecutionSnapshot,
+    token: str,
+    app_version: str,
+) -> dict[str, str]:
+    # 参考 HAR：签到查询接口会携带平台、学校、年份和当前月份等公共查询参数。
+    params = build_common_app_params(
+        config.api.platform, config.api.from_source, app_version, school_id
+    )
+    params.update(
+        {
+            "token": token,
+            "entrance_year": snapshot.entrance_year or "0",
+            "graduate_year": snapshot.graduation_year or "0",
+            "month_date": current_month_text(config.runtime.timezone_name),
+        }
+    )
+    return params
+
+
+def build_submit_query_params(
+    config: ResolvedConfig,
+    school_id: str,
+    token: str,
+    app_version: str,
+) -> dict[str, str]:
+    # 参考 HAR：发起签到接口的查询参数与公共参数一致，并额外携带 token。
+    params = build_common_app_params(
+        config.api.platform, config.api.from_source, app_version, school_id
+    )
+    params["token"] = token
+    return params
+
+
 def login_account(
     config: ResolvedConfig,
     school_id: str,
@@ -684,27 +801,41 @@ def login_account(
     retry_manager: RetryManager,
     logger: RunLogger,
     snapshot: ExecutionSnapshot,
+    app_version: str,
+    device_uuid: str,
+    registration_id: str,
+    app_headers: dict[str, str],
 ) -> ApiCallResult:
-    # 登录接口的 version 参数会根据当前年份自动生成。
-    current_year = None
-    try:
-        current_year = now_in_timezone(config.runtime.timezone_name).year
-    except Exception:
-        current_year = None
-    version_value = build_login_version(current_year)
+    # 登录请求体参考 HAR 中真实客户端表单逐字段对齐：
+    # account / password / school_id / app_id / app_version / model / system / uuid / registration_id 等。
+    local_headers = {**app_headers, "Content-Type": "application/x-www-form-urlencoded"}
 
     def action(_: int) -> ApiCallResult:
-        # 登录请求会同时提交账号、密码、学校 ID 和固定的 request_source。
         return api_client.request(
             LOGIN_ENDPOINT,
             stage="账号登录",
-            params={"version": version_value},
+            params=build_common_app_params(
+                config.api.platform,
+                config.api.from_source,
+                app_version,
+                school_id,
+            ),
             data={
                 "account": config.account.account,
                 "password": config.account.password,
                 "school_id": school_id,
+                "from": config.api.from_source,
+                "platform": config.api.platform,
+                "app_id": APP_PACKAGE_ID,
+                "app_version": app_version,
+                "version": app_version,
+                "model": config.api.device_model,
+                "system": config.api.system_version,
+                "uuid": device_uuid,
+                "registration_id": registration_id,
                 "request_source": "3",
             },
+            headers=local_headers,
         )
 
     def should_retry(result: ApiCallResult) -> tuple[bool, str]:
@@ -775,14 +906,16 @@ def query_sign_home(
     snapshot: ExecutionSnapshot,
     stage: str,
     stage_key: str,
-    token: str,
+    params: dict[str, str],
+    app_headers: dict[str, str],
 ) -> ApiCallResult:
-    # 首次签到查询和签到后验证复用同一套查询逻辑，差异只体现在阶段名和阶段键上。
+    # 首次签到查询和签到后验证复用同一套查询逻辑，差异只体现在阶段名、阶段键和查询参数上。
     def action(_: int) -> ApiCallResult:
         return api_client.request(
             SIGN_HOME_ENDPOINT,
             stage=stage,
-            params={"token": token},
+            params=params,
+            headers=app_headers,
         )
 
     def should_retry(result: ApiCallResult) -> tuple[bool, str]:
@@ -844,36 +977,44 @@ def parse_sign_home(
             SIGN_HOME_ENDPOINT.name,
         )
 
-    # 首次签到查询必须先从 mark_list 中找到配置要求的签到类型键值。
+    # 首次签到查询必须确定 remark 值：
+    # 优先使用配置里手动指定的 sign.remark；未指定时再从 mark_list 中匹配签到类型。
     remark_value = ""
     mark_list = data.get("mark_list")
     if require_remark:
-        if not isinstance(mark_list, list) or not mark_list:
-            raise WorkflowError(
-                stage,
-                "签到查询接口缺少可选签到类型列表 mark_list",
-                SIGN_HOME_ENDPOINT.name,
-                final_status="exception",
-            )
-        remark_value = find_sign_type_remark(mark_list, target_sign_type)
-        if not remark_value:
-            available_sign_types = collect_sign_type_values(mark_list)
-            available_types_text = (
-                "，".join(available_sign_types)
-                if available_sign_types
-                else "mark_list 中没有可用的签到类型值"
-            )
-            raise WorkflowError(
-                stage,
-                (
-                    "签到查询接口存在 mark_list，但找不到值为 "
-                    f"{target_sign_type}"
-                    " 的签到类型。当前可选签到类型为 "
-                    f"{available_types_text}"
-                ),
-                SIGN_HOME_ENDPOINT.name,
-                final_status="exception",
-            )
+        manual_remark = config.sign.remark.strip()
+        if manual_remark:
+            # 手动 remark 允许用户在 mark_list 缺失或类型不匹配时直接指定提交值。
+            remark_value = manual_remark
+        else:
+            if not isinstance(mark_list, list) or not mark_list:
+                raise WorkflowError(
+                    stage,
+                    "签到查询接口缺少可选签到类型列表 mark_list，"
+                    "可在配置 sign.remark 中手动指定签到类型值",
+                    SIGN_HOME_ENDPOINT.name,
+                    final_status="exception",
+                )
+            remark_value = find_sign_type_remark(mark_list, target_sign_type)
+            if not remark_value:
+                available_sign_types = collect_sign_type_values(mark_list)
+                available_types_text = (
+                    "，".join(available_sign_types)
+                    if available_sign_types
+                    else "mark_list 中没有可用的签到类型值"
+                )
+                raise WorkflowError(
+                    stage,
+                    (
+                        "签到查询接口存在 mark_list，但找不到值为 "
+                        f"{target_sign_type}"
+                        " 的签到类型。当前可选签到类型为 "
+                        f"{available_types_text}"
+                        "；也可以在配置 sign.remark 中手动指定签到类型值"
+                    ),
+                    SIGN_HOME_ENDPOINT.name,
+                    final_status="exception",
+                )
 
     # sign_resources_info 提供签到地址和经纬度兜底值，sign_in_month 提供最近签到历史。
     sign_resources_info = (
@@ -991,11 +1132,21 @@ def prepare_sign_payload(
             final_status="failure",
         )
 
+    # 参考 HAR：签到请求还需要 province、city、origin_latitude、origin_longitude 四个字段。
+    # 省市从最终地址中解析，原点坐标使用签到坐标的 6 位小数明文。
+    province_value, city_value = extract_province_city(address_value)
+    origin_longitude_value = format_coordinate_plaintext(longitude_value)
+    origin_latitude_value = format_coordinate_plaintext(latitude_value)
+
     return {
         "address": address_value,
         "address_name": address_name_value,
+        "province": province_value,
+        "city": city_value,
         "longitude": longitude_value,
         "latitude": latitude_value,
+        "origin_longitude": origin_longitude_value,
+        "origin_latitude": origin_latitude_value,
         "remark": remark_value,
     }
 
@@ -1060,24 +1211,47 @@ def submit_sign(
     retry_manager: RetryManager,
     logger: RunLogger,
     snapshot: ExecutionSnapshot,
-    token: str,
+    submit_params: dict[str, str],
     sign_payload: dict[str, str],
+    app_headers: dict[str, str],
 ) -> ApiCallResult:
     # 发起签到前会在每次尝试内部重新加密经纬度，避免把上一次尝试生成的密文复用于下一次请求。
+    # 表单字段逐项对齐 HAR 中 signin_rsa 的真实请求：
+    # address / address_name / province / city / latitude / longitude / origin_latitude /
+    # origin_longitude / remark / sign_type / change_sign_resource / comment 等。
+    local_headers = {
+        **app_headers,
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+
     def action(_: int) -> ApiCallResult:
         encrypted_longitude = encrypt_coordinate(sign_payload["longitude"])
         encrypted_latitude = encrypt_coordinate(sign_payload["latitude"])
+        form_data = {
+            "token": submit_params.get("token", ""),
+            "school_id": submit_params.get("school_id", ""),
+            "from": submit_params.get("from", ""),
+            "platform": submit_params.get("platform", ""),
+            "version": submit_params.get("version", ""),
+            "address": sign_payload["address"],
+            "address_name": sign_payload["address_name"],
+            "province": sign_payload["province"],
+            "city": sign_payload["city"],
+            "latitude": encrypted_latitude,
+            "longitude": encrypted_longitude,
+            "origin_latitude": sign_payload["origin_latitude"],
+            "origin_longitude": sign_payload["origin_longitude"],
+            "remark": sign_payload["remark"],
+            "sign_type": "0",
+            "change_sign_resource": "0",
+            "comment": "",
+        }
         return api_client.request(
             SIGN_SUBMIT_ENDPOINT,
             stage="发起签到",
-            data={
-                "token": token,
-                "address": sign_payload["address"],
-                "address_name": sign_payload["address_name"],
-                "longitude": encrypted_longitude,
-                "latitude": encrypted_latitude,
-                "remark": sign_payload["remark"],
-            },
+            params=submit_params,
+            data=form_data,
+            headers=local_headers,
         )
 
     def should_retry(result: ApiCallResult) -> tuple[bool, str]:

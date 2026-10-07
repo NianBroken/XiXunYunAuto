@@ -1,0 +1,474 @@
+# AI 实习报告（周报/月报）生成与提交工具（本地运行版）。
+# 流程参考 Turris-Babel/xixunyunsign 项目的 experimental（自动报告）命令，用 Python 重写：
+#   1. 登录习讯云获取 token（也可通过 --token 直接复用已有 token）；
+#   2. 上传报告图片附件到 /file/form（multipart 表单：addFile + input_name=addFile + business=report）；
+#   3. 生成报告内容：优先调用 Gemini API，未提供 Key 时使用内置离线模板；
+#   4. 提交报告到 /Reports/StudentOperator（business_type / start_date / end_date / content / attachment）。
+#
+# 常用示例：
+#   python ai_report.py --role "Java 后端开发实习生" --month 2 --start-date 2026/09/01 --end-date 2026/09/30 --image ./report.jpg --api-key $env:GEMINI_API_KEY
+#   python ai_report.py --role "前端开发实习生" --business-type week --start-date 2026/09/22 --end-date 2026/09/28 --dry-run
+from __future__ import annotations
+
+import argparse
+import calendar
+import json
+import os
+import secrets
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import date, timedelta
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+# 上传接口地址：token 放在查询参数中，同时携带 Authorization 头（对齐参考项目抓包）。
+UPLOAD_URL_TEMPLATE = "https://api.xixunyun.com/file/form?token={token}"
+# 报告提交接口地址。
+REPORT_URL_TEMPLATE = "https://api.xixunyun.com/Reports/StudentOperator?token={token}"
+# Gemini 生成接口地址模板。
+GEMINI_URL_TEMPLATE = (
+    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+)
+
+# 报告三个固定小节（标题、排序与参考项目保持一致）。
+REPORT_SECTIONS = [
+    {
+        "title": "实习工作具体情况及实习任务完成情况",
+        "content": "",
+        "require": "1",
+        "sort": 1,
+    },
+    {"title": "主要收获及工作成绩", "content": "", "require": "0", "sort": 2},
+    {
+        "title": "工作中的问题及需要老师的指导帮助",
+        "content": "",
+        "require": "0",
+        "sort": 3,
+    },
+]
+
+# 参考项目中网页端接口使用的浏览器风格请求头。
+WEB_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/javascript, */*; q=0.01",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Origin": "https://www.xixunyun.com",
+    "Referer": "https://www.xixunyun.com/",
+}
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="习讯云 AI 实习报告（周报/月报）生成与提交工具（本地运行版）",
+    )
+    parser.add_argument(
+        "--config",
+        default=os.getenv("XIXUNYUN_CONFIG_PATH", "config/config.json"),
+        help="配置文件路径，默认 config/config.json（用于登录获取 token）",
+    )
+    parser.add_argument("--token", default="", help="直接指定已登录的 token，跳过登录流程")
+    parser.add_argument("--role", default="实习生", help="实习岗位角色，例如：Java 后端开发实习生")
+    parser.add_argument(
+        "--month", type=int, default=1, help="这是第几个月（用于生成内容时对月份的描述）"
+    )
+    parser.add_argument(
+        "--business-type",
+        default="month",
+        help="报告类型，默认 month（月报）。按学校要求可尝试 week（周报）等取值",
+    )
+    parser.add_argument(
+        "--start-date",
+        default="",
+        help="开始日期，格式 2026/09/01（缺省时按月/周自动推算）",
+    )
+    parser.add_argument(
+        "--end-date",
+        default="",
+        help="结束日期，格式 2026/09/30（缺省时按月/周自动推算）",
+    )
+    parser.add_argument(
+        "--image",
+        action="append",
+        default=[],
+        help="报告图片附件路径，可重复传入多张；不传则附件为空",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=os.getenv("GEMINI_API_KEY", ""),
+        help="Gemini API Key；留空时使用内置离线模板生成内容",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
+        help="Gemini 模型名，默认 gemini-1.5-flash",
+    )
+    parser.add_argument(
+        "--generator",
+        choices=["auto", "gemini", "template"],
+        default="auto",
+        help="内容生成方式：auto（有 Key 用 Gemini，否则模板）/ gemini / template",
+    )
+    parser.add_argument(
+        "--content-file",
+        default="",
+        help="直接读取报告内容文件（JSON 数组，可包含原文的 title/content/require/sort 结构）",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只执行上传与内容生成，打印提交载荷但不真正提交报告",
+    )
+    parser.add_argument("--timeout", type=int, default=60, help="单次请求超时秒数，默认 60")
+    return parser.parse_args()
+
+
+def http_request(
+    method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: int
+) -> tuple[int, str]:
+    # 统一的极简 HTTP 调用封装：返回 (状态码, 响应文本)，HTTP 错误也按响应处理。
+    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+def encode_multipart(
+    fields: dict[str, str],
+    file_field: str,
+    filename: str,
+    file_bytes: bytes,
+    file_content_type: str,
+) -> tuple[bytes, str]:
+    # 手工构造 multipart 请求体，避免额外依赖并保证与参考项目字段名一致。
+    boundary = "----XixunyunFormBoundary" + secrets.token_hex(12)
+    chunks: list[bytes] = []
+    for name, value in fields.items():
+        chunks.append(
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
+                f"\r\n\r\n{value}\r\n"
+            ).encode("utf-8")
+        )
+    chunks.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; '
+            f'filename="{filename}"\r\nContent-Type: {file_content_type}\r\n\r\n'
+        ).encode("utf-8")
+        + file_bytes
+        + b"\r\n"
+    )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def guess_content_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix in {".png"}:
+        return "image/png"
+    if suffix in {".gif"}:
+        return "image/gif"
+    if suffix in {".webp"}:
+        return "image/webp"
+    return "image/jpeg"
+
+
+def upload_image(token: str, path: Path, timeout: int) -> str:
+    # 上传单张图片，成功时返回服务端返回的 uri 字符串。
+    file_bytes = path.read_bytes()
+    body, content_type = encode_multipart(
+        fields={"input_name": "addFile", "business": "report"},
+        file_field="addFile",
+        filename=f"img_{int(date.today().strftime('%Y%m%d'))}_{secrets.token_hex(4)}{path.suffix or '.jpg'}",
+        file_bytes=file_bytes,
+        file_content_type=guess_content_type(path),
+    )
+    headers = {
+        **WEB_HEADERS,
+        "Content-Type": content_type,
+        "Authorization": token,
+    }
+    status, text = http_request(
+        "POST", UPLOAD_URL_TEMPLATE.format(token=token), headers, body, timeout
+    )
+    print(f"[上传附件] {path.name} -> HTTP {status}")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        print(f"[上传附件] 响应不是合法 JSON: {text[:300]}")
+        return ""
+    uri = str((payload.get("data") or {}).get("uri", "")).strip()
+    if payload.get("code") != 20000 or not uri:
+        print(f"[上传附件] 上传失败: code={payload.get('code')} message={payload.get('message')}")
+        return ""
+    return uri
+
+
+def generate_content_template(role: str, month: int, business_type: str) -> str:
+    # 离线模板：不依赖 AI 服务也能生成一份结构完整的报告草稿。
+    period_text = "本周" if business_type == "week" else "本月"
+    sections = [
+        {
+            "title": REPORT_SECTIONS[0]["title"],
+            "content": (
+                f"{period_text}为实习第 {month} 个月，我作为{role}，"
+                f"主要完成了岗位安排的学习任务与日常开发辅助工作："
+                f"参与需求讨论、按计划完成分配的模块开发与联调、"
+                f"整理测试记录并配合修复缺陷，按时完成{period_text}的实习任务。"
+            ),
+            "require": "1",
+            "sort": 1,
+        },
+        {
+            "title": REPORT_SECTIONS[1]["title"],
+            "content": (
+                f"通过{period_text}的实践，我进一步熟悉了{role}岗位的协作流程与工具链，"
+                f"提升了代码规范意识、问题定位能力和文档整理能力，"
+                f"能够独立完成常规任务并在组内评审中吸收改进建议。"
+            ),
+            "require": "0",
+            "sort": 2,
+        },
+        {
+            "title": REPORT_SECTIONS[2]["title"],
+            "content": (
+                "在复杂业务理解与边界场景处理上还不够熟练，"
+                "希望老师在后续实习中给予业务背景和设计思路方面的指导，"
+                "帮助我进一步提高独立解决问题的能力。"
+            ),
+            "require": "0",
+            "sort": 3,
+        },
+    ]
+    return json.dumps(sections, ensure_ascii=False)
+
+
+def generate_content_gemini(
+    api_key: str, model: str, role: str, month: int, timeout: int
+) -> str:
+    # 调用 Gemini 生成报告内容，提示词结构对齐参考项目的 experimental 命令。
+    prompt = (
+        f"我是{role}。现在要求我回答作为第{month}个月的实习报告月报的回复。"
+        "以替换content里的内容返回给我，以api的形式返回给我，"
+        "不要回复其他的任何信息，不要```json和\\n"
+    )
+    skeleton = json.dumps(REPORT_SECTIONS, ensure_ascii=False)
+    payload = {
+        "contents": [
+            {"role": "user", "parts": [{"text": prompt}]},
+            {"role": "user", "parts": [{"text": skeleton}]},
+        ]
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    status, text = http_request(
+        "POST",
+        GEMINI_URL_TEMPLATE.format(model=model, key=api_key),
+        headers,
+        body,
+        timeout,
+    )
+    if status != 200:
+        raise RuntimeError(f"Gemini 调用失败: HTTP {status} {text[:300]}")
+    parsed = json.loads(text)
+    candidates = parsed.get("candidates") or []
+    if not candidates:
+        raise RuntimeError(f"Gemini 响应缺少 candidates: {text[:300]}")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    if not parts:
+        raise RuntimeError(f"Gemini 响应缺少 content.parts: {text[:300]}")
+    return str(parts[0].get("text", "")).strip()
+
+
+def resolve_date_range(
+    business_type: str, start_date: str, end_date: str
+) -> tuple[str, str]:
+    # 参考项目使用 20xx/xx/xx 格式；未提供日期时按月（或最近 7 天）自动推算。
+    def normalize(value: str) -> str:
+        return value.strip().replace("-", "/").replace(".", "/")
+
+    if start_date and end_date:
+        return normalize(start_date), normalize(end_date)
+
+    today = date.today()
+    if business_type == "week":
+        start = today - timedelta(days=today.weekday())
+        end = start + timedelta(days=6)
+    else:
+        start = today.replace(day=1)
+        last_day = calendar.monthrange(today.year, today.month)[1]
+        end = today.replace(day=last_day)
+    return (
+        normalize(start_date) or start.strftime("%Y/%m/%d"),
+        normalize(end_date) or end.strftime("%Y/%m/%d"),
+    )
+
+
+def submit_report(
+    token: str, data: dict[str, str], timeout: int
+) -> tuple[int, str]:
+    # 提交报告：表单编码与参考项目完全一致。
+    body = urllib.parse.urlencode(data).encode("utf-8")
+    headers = {
+        **WEB_HEADERS,
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "authorization": token,
+    }
+    return http_request(
+        "POST", REPORT_URL_TEMPLATE.format(token=token), headers, body, timeout
+    )
+
+
+def login_and_get_token(config_path: str, timeout: int) -> str:
+    # 复用主程序的登录链路获取 token（与正式签到完全同源，避免重复维护两套登录逻辑）。
+    import main as app
+    from api.client import ApiClient
+    from api.endpoints import build_app_headers
+    from core.retry import RetryManager
+    from support.logging_utils import RunLogger
+    from support.response_recorder import ResponseRecorder
+
+    environment = app.build_environment()
+    config = app.load_config(config_path, environment.is_github_actions)
+    logger = RunLogger(config.runtime.timezone_name, config.runtime.time_format)
+    recorder = ResponseRecorder(
+        timezone_name=config.runtime.timezone_name,
+        time_format=config.runtime.time_format,
+        console_enabled=False,
+        file_enabled=False,
+        console_truncate=1200,
+    )
+    client = ApiClient(timeout, recorder, config.api.tls_impersonate)
+    retry_manager = RetryManager(
+        config.runtime.retry_attempts, config.runtime.retry_interval_seconds, logger
+    )
+    snapshot = app.ExecutionSnapshot(environment_label="AI 报告")
+    try:
+        app_version = app.resolve_app_version(config)
+        device_uuid = config.api.uuid or str(uuid.uuid4()).upper()
+        registration_id = config.api.registration_id or secrets.token_hex(10)
+        app_headers = build_app_headers(
+            app_version,
+            config.api.system_version,
+            user_agent=config.api.user_agent,
+        )
+        school_id = app.resolve_school_id(
+            config, client, retry_manager, logger, snapshot, app_headers
+        )
+        login_result = app.login_account(
+            config,
+            school_id,
+            client,
+            retry_manager,
+            logger,
+            snapshot,
+            app_version,
+            device_uuid,
+            registration_id,
+            app_headers,
+        )
+        app.apply_login_snapshot(login_result, snapshot)
+        if not snapshot.token:
+            raise RuntimeError("登录成功但未取到 token")
+        return snapshot.token
+    finally:
+        client.close()
+
+
+def main() -> int:
+    # Windows 控制台默认 GBK 编码时，保证中文和 JSON 内容可以正常打印。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    args = parse_args()
+
+    if args.content_file:
+        content = Path(args.content_file).read_text(encoding="utf-8").strip()
+        print(f"[报告内容] 已从文件读取，共 {len(content)} 字符")
+    elif args.generator == "template" or (args.generator == "auto" and not args.api_key):
+        content = generate_content_template(args.role, args.month, args.business_type)
+        print("[报告内容] 使用内置离线模板生成")
+    else:
+        if not args.api_key:
+            print("[报告内容] 未提供 Gemini API Key，且强制使用 gemini 生成模式")
+            return 1
+        print(f"[报告内容] 调用 Gemini 生成（模型 {args.model}）……")
+        content = generate_content_gemini(
+            args.api_key, args.model, args.role, args.month, args.timeout
+        )
+        print("[报告内容] Gemini 生成完成")
+
+    if not content:
+        print("[报告内容] 生成结果为空，终止")
+        return 1
+
+    token = args.token.strip()
+    if not token:
+        print("[登录] 正在登录习讯云获取 token……")
+        try:
+            token = login_and_get_token(args.config, args.timeout)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[登录] 失败: {exc}")
+            return 1
+        print("[登录] 成功")
+    else:
+        print("[登录] 已使用命令行提供的 token")
+
+    # 上传附件（可选，多张图片的 uri 用逗号拼接）。
+    attachment_uris: list[str] = []
+    for image_path in args.image:
+        path = Path(image_path)
+        if not path.exists():
+            print(f"[上传附件] 文件不存在: {path}")
+            return 1
+        uri = upload_image(token, path, args.timeout)
+        if not uri:
+            return 1
+        attachment_uris.append(uri)
+        print(f"[上传附件] uri = {uri}")
+
+    start_date, end_date = resolve_date_range(
+        args.business_type, args.start_date, args.end_date
+    )
+    submit_data = {
+        "business_type": args.business_type,
+        "start_date": start_date,
+        "end_date": end_date,
+        "content": content,
+        "attachment": ",".join(attachment_uris),
+    }
+    print("—" * 60)
+    print(f"报告类型: {args.business_type} | 起止日期: {start_date} ~ {end_date}")
+    print(f"附件数量: {len(attachment_uris)}")
+    print(f"正文预览: {content[:200]}{'……' if len(content) > 200 else ''}")
+
+    if args.dry_run:
+        print("[提交] --dry-run 已启用，打印提交载荷后结束（未真正提交）")
+        print(json.dumps(submit_data, ensure_ascii=False)[:2000])
+        return 0
+
+    status, text = submit_report(token, submit_data, args.timeout)
+    print(f"[提交] HTTP {status}")
+    print(f"[提交] 响应: {text[:500]}")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        payload = {}
+    if payload.get("code") == 20000:
+        print("[提交] 报告提交成功")
+        return 0
+    print("[提交] 报告提交失败，请根据响应信息检查参数或稍后重试")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
