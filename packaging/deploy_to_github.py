@@ -56,6 +56,11 @@ SENSITIVE_ENV_NAMES = {
     "XIXUNYUN_API_REGISTRATION_ID",
 }
 
+# 这些字段虽然模板留空，但由工作流按次设置（如上班/下班 remark），不需要写入 Secrets。
+SKIP_ENV_NAMES = {
+    "XIXUNYUN_SIGN_REMARK",
+}
+
 
 def run(cmd: list[str], cwd: Path | None = None, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess:
     result = subprocess.run(
@@ -110,14 +115,48 @@ def load_local_config() -> dict:
     return json.loads(config_file.read_text(encoding="utf-8-sig"))
 
 
-def collect_secrets(config: dict) -> dict[str, str]:
-    """从本地配置里收集可写入 Secrets 的键值（依据字段自带的 env_name）。"""
-    secrets: dict[str, str] = {}
+def template_env_names_with_values() -> set[str]:
+    """模板里已经有非空值的字段：环境变量对它们不生效，无需写入 Secrets。"""
+    template_file = REPO_ROOT / "config" / "config.template.json"
+    if not template_file.exists():
+        return set()
+    template = json.loads(template_file.read_text(encoding="utf-8-sig"))
+    names: set[str] = set()
 
     def walk(node: object) -> None:
         if isinstance(node, dict):
             env_name = str(node.get("env_name", "")).strip()
             if env_name and "value" in node:
+                value = node.get("value")
+                if isinstance(value, bool):
+                    text = "true" if value else "false"
+                else:
+                    text = str(value).strip()
+                if text:
+                    names.add(env_name)
+            for child in node.values():
+                walk(child)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(template)
+    return names
+
+
+def collect_secrets(config: dict) -> dict[str, str]:
+    """从本地配置里收集需要写入 Secrets 的键值。
+
+    只保留「模板留空（环境变量确实生效）」且非空的字段，避免写入无用 Secret：
+    无用 Secret 不仅没效果，还会让 GitHub 在日志里把短值（如 platform=1）到处打码。
+    """
+    secrets: dict[str, str] = {}
+    skip_names = template_env_names_with_values() | SKIP_ENV_NAMES
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            env_name = str(node.get("env_name", "")).strip()
+            if env_name and "value" in node and env_name not in skip_names:
                 value = node.get("value")
                 if isinstance(value, bool):
                     value = "true" if value else "false"
@@ -131,6 +170,7 @@ def collect_secrets(config: dict) -> dict[str, str]:
                 walk(item)
 
     walk(config)
+    # 通知开关是纯布尔字段（无 env_name），且环境变量优先级高于 JSON，始终同步。
     notification = config.get("notification", {})
     if isinstance(notification, dict) and "enabled" in notification:
         secrets["XIXUNYUN_NOTIFICATION_ENABLED"] = (
