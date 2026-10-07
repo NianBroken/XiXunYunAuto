@@ -1,15 +1,13 @@
 # 习讯云自动签到
 
-<img src="./img/001.png" style="zoom:60%;" />
-
 ## 简介
 
-这是一个为“习讯云”App 实现每日自动签到的项目，**本地 Python 运行优先**，也支持 GitHub Actions 云端运行。程序运行后，会向手机推送签到结果。
+这是一个为“习讯云”App 实现每日自动签到的项目，支持本地 Python 运行，也提供 Debian 一键部署（服务器常驻后即使电脑关机也能照常签到）。程序运行后，会向手机推送签到结果。
 
 请求结构已按 `ProxyPin10-7_21_04_55.har`（iOS 客户端 4.6.76 抓包）逐字段核对对齐，
 核对与修复明细见 [docs/HAR核对记录.md](./docs/HAR核对记录.md)。
 
-在 GitHub Actions 云端运行时，即使电脑或手机没有网络，或者处于关机状态，程序仍然能够每天自动完成签到。
+部署到服务器（Debian）并启用常驻调度后，即使电脑或手机没有网络、处于关机状态，程序仍然能够每天自动完成签到。
 
 ## 目前支持的功能
 
@@ -100,6 +98,12 @@ $env:XIXUNYUN_NOTIFICATION_ENABLED = "true"
 $env:XIXUNYUN_PUSH_DEVICE_KEY = "J65KWMBfyDh3YPLpcvm8"
 python main.py
 ```
+
+> 可选：如需调整模拟客户端的接口参数（版本号、平台、UA、TLS 指纹等）或手动指定签到类型值，
+> 可通过 `XIXUNYUN_APP_VERSION`、`XIXUNYUN_API_PLATFORM`、`XIXUNYUN_API_SYSTEM`、
+> `XIXUNYUN_API_MODEL`、`XIXUNYUN_API_UUID`、`XIXUNYUN_API_REGISTRATION_ID`、
+> `XIXUNYUN_API_USER_AGENT`、`XIXUNYUN_API_TLS_IMPERSONATE`、`XIXUNYUN_SIGN_REMARK` 覆盖，
+> 或直接修改 `config/config.json` 的 `api` 与 `sign` 区块（默认值已按 HAR 对齐，一般无需修改）。
 
 ## 本地工具
 
@@ -226,71 +230,6 @@ python query_status.py --test-push
 项目采用了较多模块化设计，因此可以通过手动修改 `messaging\notifier.py` 和 `config\config.json` 中的相关代码，或将 `messaging\notifier.py` 和 `config\config.json` 中的相关代码发送给 AI 辅助修改，快速自定义为任意推送服务。
 
 签到成功或失败时，程序会向手机推送通知；程序本身发生异常时，也会向手机推送通知；重复签到时，不会向手机推送通知。
-
-## GitHub Actions 云端运行
-
-### 1. [Fork](https://github.com/NianBroken/XiXunYunAuto/fork "Fork") 本仓库
-
-`Fork` → `Create fork`
-
-### 2. 开启 工作流读写权限
-
-`Settings` → `Actions` → `General` → `Workflow permissions` →`Read and write permissions` →`Save`
-
-### 3. 添加 Secrets
-
-`Settings` → `Secrets and variables` → `Actions` → `Secrets` → `Repository secrets` → `New repository secret` → `Add secret`
-
-> 填写方式为：Name = Name，Secret = 例子。
-
-> 通常情况下只需要添加以下字段，因为程序会自动获取账户首次签到时的详细地址、经纬度等信息。
-
-> 地点名称是签到地址对应的坐标名称，因此不一定是公司名称。
-
-> 若不需要向手机推送通知，可以不添加 `XIXUNYUN_NOTIFICATION_ENABLED` 和 `XIXUNYUN_PUSH_DEVICE_KEY`。
-
-| Name                          | 例子                   | 说明           |
-| ----------------------------- | ---------------------- | -------------- |
-| XIXUNYUN_SCHOOL_NAME          | 清华大学               | 学校名称       |
-| XIXUNYUN_ACCOUNT              | 2971802058             | 习讯云用户名   |
-| XIXUNYUN_PASSWORD             | Y3xhaCkb5PZ4           | 习讯云密码     |
-| XIXUNYUN_ADDRESS_NAME         | 中国科学院控股有限公司 | 地点名称       |
-| XIXUNYUN_NOTIFICATION_ENABLED | true                   | 启用推送功能   |
-| XIXUNYUN_PUSH_DEVICE_KEY      | J65KWMBfyDh3YPLpcvm8   | 推送服务 Key |
-
-> 尚未完成首次签到时，需要添加以下字段。建议先在“习讯云”App 中完成一次手动签到，再使用上述字段，不建议优先使用下述字段。
-
-> 经纬度的小数点后必须保留 6 位数字。
-
-| Name                          | 例子                                         | 说明           |
-| ----------------------------- | -------------------------------------------- | -------------- |
-| XIXUNYUN_SCHOOL_NAME          | 清华大学                                     | 学校名称       |
-| XIXUNYUN_ACCOUNT              | 2971802058                                   | 习讯云用户名   |
-| XIXUNYUN_PASSWORD             | Y3xhaCkb5PZ4                                 | 习讯云密码     |
-| XIXUNYUN_ADDRESS              | 北京市海淀区科学院南路2号融科资讯中心B座14层 | 详细地址       |
-| XIXUNYUN_ADDRESS_NAME         | 中国科学院控股有限公司                       | 地点名称       |
-| XIXUNYUN_LONGITUDE            | 123.123456                                   | 地点经度       |
-| XIXUNYUN_LATITUDE             | 12.123456                                    | 地点纬度       |
-| XIXUNYUN_NOTIFICATION_ENABLED | true                                         | 启用推送功能   |
-| XIXUNYUN_PUSH_DEVICE_KEY      | J65KWMBfyDh3YPLpcvm8                         | 推送服务 Key |
-
-> 可选：如需调整模拟客户端的接口参数（版本号、平台、UA、TLS 指纹等）或手动指定签到类型值，
-> 可通过 `XIXUNYUN_APP_VERSION`、`XIXUNYUN_API_PLATFORM`、`XIXUNYUN_API_SYSTEM`、
-> `XIXUNYUN_API_MODEL`、`XIXUNYUN_API_UUID`、`XIXUNYUN_API_REGISTRATION_ID`、
-> `XIXUNYUN_API_USER_AGENT`、`XIXUNYUN_API_TLS_IMPERSONATE`、`XIXUNYUN_SIGN_REMARK` 覆盖，
-> 或直接修改 `config/config.json` 的 `api` 与 `sign` 区块（默认值已按 HAR 对齐，一般无需修改）。
-
-### 4. 开启 Actions
-
-`Actions` → `I understand my workflows, go ahead and enable them` → `XiXunYunSignin` → `Enable workflow`
-
-### 5. 运行 程序
-
-`Actions` → `XiXunYunSignin` → `Run workflow`
-
-_若程序正常运行且未报错，此后程序会在每天 UTC+8 的 08:00 自动执行签到。_
-
-_找到 `.github\workflows\main.yml`，按照注释要求设置不同的 cron，即可修改自动签到时间。_
 
 ## HAR 核对记录
 
