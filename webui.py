@@ -407,8 +407,33 @@ INDEX_HTML = r"""<!doctype html>
   .brand .sub{color:var(--muted);font-size:12px;margin-top:1px;word-break:break-all;max-width:52vw}
   .top-actions{margin-left:auto;display:flex;gap:10px;align-items:center}
 
-  /* ---------- 布局 ---------- */
-  .wrap{max-width:1080px;margin:22px auto 72px;padding:0 18px;display:grid;gap:18px}
+  /* ---------- 分栏布局 ---------- */
+  .shell{display:flex;gap:20px;max-width:1180px;margin:22px auto 72px;padding:0 18px;align-items:flex-start}
+  .sidebar{
+    position:sticky;top:88px;width:234px;flex:none;
+    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:12px;animation:rise .35s ease both;
+  }
+  .side-title{font-size:11px;letter-spacing:2px;color:var(--muted);font-weight:700;padding:6px 10px 10px}
+  .nav-item{
+    display:flex;align-items:center;gap:10px;width:100%;padding:11px 12px;margin-bottom:4px;
+    border:0;border-radius:11px;background:transparent;color:var(--ink-2);
+    font-size:13.5px;font-weight:600;font-family:inherit;cursor:pointer;text-align:left;
+    transition:background .15s,color .15s,box-shadow .15s;
+  }
+  .nav-item svg{width:17px;height:17px;flex:none;opacity:.9}
+  .nav-item:hover{background:#f2f5ff;color:var(--brand)}
+  .nav-item.active{
+    background:linear-gradient(135deg,var(--brand-soft),#f5f1ff);
+    color:var(--brand);box-shadow:inset 3px 0 0 var(--brand);
+  }
+  .nav-item .count{
+    margin-left:auto;font-size:11px;font-weight:700;color:#fff;
+    background:linear-gradient(135deg,var(--brand),var(--brand-2));
+    border-radius:999px;padding:1px 9px;
+  }
+  .content{flex:1;min-width:0;display:grid;gap:18px}
+  .page{animation:rise .28s ease both}
 
   /* ---------- 卡片 ---------- */
   .card{
@@ -587,9 +612,15 @@ INDEX_HTML = r"""<!doctype html>
   .toast.ok{background:#10321f;color:#b7f0cd;border:1px solid #1c5233}
   .toast.err{background:#3a1417;color:#ffc9c9;border:1px solid #6b2327}
 
+  @media (max-width:900px){
+    .shell{flex-direction:column;padding:0 12px;margin-top:16px}
+    .sidebar{position:static;width:100%;display:flex;flex-wrap:wrap;gap:6px;padding:10px}
+    .side-title{display:none}
+    .nav-item{width:auto;margin:0;padding:8px 12px;font-size:12.5px}
+  }
   @media (max-width:640px){
     .topbar{padding:12px 16px}
-    .wrap{padding:0 12px;margin-top:16px}
+    .shell{padding:0 12px;margin-top:16px}
     .card{padding:16px 14px}
     .brand .sub{max-width:100%}
   }
@@ -606,14 +637,42 @@ INDEX_HTML = r"""<!doctype html>
     </div>
   </div>
   <div class="top-actions">
+    <span class="chip" id="pageCrumb">账号与签到</span>
     <button class="btn ghost" onclick="loadConfig()">↻ 刷新</button>
     <button class="btn" id="btnSave" onclick="saveConfig()">保存配置</button>
   </div>
 </header>
 
-<div class="wrap">
+<div class="shell">
 
-  <section class="card">
+  <aside class="sidebar">
+    <div class="side-title">管理菜单</div>
+    <button class="nav-item active" id="nav-account" data-label="账号与签到" onclick="switchPanel('account')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      账号与签到
+    </button>
+    <button class="nav-item" id="nav-notify" data-label="推送与报告" onclick="switchPanel('notify')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+      推送与报告
+    </button>
+    <button class="nav-item" id="nav-schedule" data-label="每日任务时间表" onclick="switchPanel('schedule')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      任务时间表
+      <span class="count" id="navTaskCount">0</span>
+    </button>
+    <button class="nav-item" id="nav-actions" data-label="快捷操作" onclick="switchPanel('actions')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+      快捷操作
+    </button>
+    <button class="nav-item" id="nav-advanced" data-label="高级设置" onclick="switchPanel('advanced')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+      高级设置
+    </button>
+  </aside>
+
+  <main class="content">
+
+  <section class="card page" id="panel-account">
     <div class="card-head">
       <span class="ico ico-blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
       <div>
@@ -635,7 +694,7 @@ INDEX_HTML = r"""<!doctype html>
     <div class="callout">实测学校 2186:<b>0 = 上班</b>、<b>8 = 下班</b>、2 = 假期。「默认签到类型」用于手动运行 <b>python main.py</b> 时的签到；时间表里的任务各自带类型，互不影响。</div>
   </section>
 
-  <section class="card">
+  <section class="card page" id="panel-notify" style="display:none">
     <div class="card-head">
       <span class="ico ico-violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
       <div>
@@ -663,7 +722,7 @@ INDEX_HTML = r"""<!doctype html>
     </div>
   </section>
 
-  <section class="card">
+  <section class="card page" id="panel-schedule" style="display:none">
     <div class="card-head">
       <span class="ico ico-cyan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
       <div>
@@ -681,7 +740,7 @@ INDEX_HTML = r"""<!doctype html>
     <div class="hint">时间表由 <b>scheduler.py</b> 执行：<b>daemon</b> 常驻到点触发，或 cron 每分钟执行 <b>python scheduler.py once</b>；也可手动补跑 <b>python scheduler.py run --task "任务名"</b>。</div>
   </section>
 
-  <section class="card">
+  <section class="card page" id="panel-actions" style="display:none">
     <div class="card-head">
       <span class="ico ico-amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
       <div>
@@ -700,10 +759,15 @@ INDEX_HTML = r"""<!doctype html>
     </div>
   </section>
 
-  <details class="advanced">
-    <summary><span class="chev">▸</span>高级：接口参数（模拟真实客户端，来自 HAR，一般无需修改）</summary>
-    <div class="body">
-      <div class="grid">
+  <section class="card page" id="panel-advanced" style="display:none">
+    <div class="card-head">
+      <span class="ico ico-rose"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></span>
+      <div>
+        <h2>高级设置</h2>
+        <p class="desc">接口参数（模拟真实客户端，来自 HAR 抓包），一般无需修改。</p>
+      </div>
+    </div>
+    <div class="grid">
         <label class="field"><span class="t">接口版本号</span><input type="text" id="api_app_version"></label>
         <label class="field"><span class="t">平台标识</span><input type="text" id="api_platform"></label>
         <label class="field"><span class="t">系统版本</span><input type="text" id="api_system_version"></label>
@@ -713,8 +777,9 @@ INDEX_HTML = r"""<!doctype html>
         <label class="field"><span class="t">自定义 User-Agent</span><input type="text" id="api_user_agent"></label>
         <label class="field"><span class="t">TLS 指纹模板</span><input type="text" id="api_tls_impersonate"></label>
       </div>
-    </div>
-  </details>
+  </section>
+
+  </main>
 
 </div>
 
@@ -793,6 +858,20 @@ function toast(text, ok = true){
 
 function setOut(text){ $('opOut').textContent = text || '（无输出）'; }
 
+const PANELS = ['account', 'notify', 'schedule', 'actions', 'advanced'];
+function switchPanel(name){
+  PANELS.forEach(p => {
+    const panel = document.getElementById('panel-' + p);
+    const nav = document.getElementById('nav-' + p);
+    const active = p === name;
+    if (panel) panel.style.display = active ? '' : 'none';
+    if (nav) nav.classList.toggle('active', active);
+  });
+  const nav = document.getElementById('nav-' + name);
+  if (nav) $('pageCrumb').textContent = nav.dataset.label || '';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 function applyConfigToForm(cfg){
   $('configPath').textContent = '配置文件: ' + cfg.path;
   const map = {
@@ -825,6 +904,8 @@ function applyConfigToForm(cfg){
 function updateTaskCount(){
   const count = document.querySelectorAll('#tasks .task').length;
   $('taskCount').textContent = '共 ' + count + ' 个任务';
+  const navBadge = $('navTaskCount');
+  if (navBadge) navBadge.textContent = count;
 }
 
 function renderTasks(tasks){
@@ -993,6 +1074,7 @@ async function loadState(){
 }
 
 loadConfig();
+switchPanel('account');
 </script>
 </body>
 </html>
