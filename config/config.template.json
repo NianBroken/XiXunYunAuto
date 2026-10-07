@@ -252,7 +252,7 @@
     }
   },
   "report": {
-    "_comment": "这个区块保存 AI 实习报告的默认参数。时间表中的报告任务可以单独覆盖这些值。",
+    "_comment": "这个区块保存 AI 实习报告的默认参数。日报/周报/月报的主题可以分别单独设置；时间表中的报告任务也可以再单独覆盖。",
     "api_key": {
       "_comment": "api_key 的 value 表示 Gemini API Key。留空时读取环境变量 GEMINI_API_KEY；仍为空则使用内置离线模板生成。env_name 表示对应的环境变量名。",
       "value": "AIzaSyExampleReplaceWithYourKey",
@@ -268,10 +268,20 @@
       "value": "实习生",
       "env_name": "XIXUNYUN_REPORT_ROLE"
     },
-    "theme": {
-      "_comment": "theme 的 value 表示默认生成主题，例如物流管理系统后端开发。时间表任务未指定主题时使用。env_name 表示对应的环境变量名。",
+    "theme_day": {
+      "_comment": "theme_day 的 value 表示日报单独设置的生成主题，例如实习岗位日常工作。env_name 表示对应的环境变量名。",
       "value": "",
-      "env_name": "XIXUNYUN_REPORT_THEME"
+      "env_name": "XIXUNYUN_REPORT_THEME_DAY"
+    },
+    "theme_week": {
+      "_comment": "theme_week 的 value 表示周报单独设置的生成主题，例如本周任务进展与问题。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_REPORT_THEME_WEEK"
+    },
+    "theme_month": {
+      "_comment": "theme_month 的 value 表示月报单独设置的生成主题，例如本月阶段性成果总结。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_REPORT_THEME_MONTH"
     },
     "generator": {
       "_comment": "generator 的 value 表示默认生成方式：auto（有 Key 用 Gemini）/ gemini / template（离线模板）。env_name 表示对应的环境变量名。",
@@ -280,7 +290,7 @@
     }
   },
   "schedule": {
-    "_comment": "这个区块保存每日任务时间表，由 scheduler.py 执行。time 为 HH:MM；weekday 为空数组表示每天，1=周一 ... 7=周日；action=sign 签到（sign_type/remark 指定类型）或 report 报告（business_type/role/theme 等）。",
+    "_comment": "这个区块保存每日任务时间表，由 scheduler.py 执行。time 为 HH:MM；weekday 为空数组表示每天，1=周一 ... 7=周日；month_day 为每月执行日（0=不限，-1=每月最后一天，1-31=几号，超出当月天数时按最后一天执行）；action=sign 签到（sign_type/remark 指定类型）或 report 报告（business_type/role/theme/reference_history 等）。",
     "enabled": true,
     "catch_up_minutes": 30,
     "tasks": [
@@ -290,6 +300,7 @@
         "enabled": true,
         "time": "07:00",
         "weekday": [],
+        "month_day": 0,
         "action": "sign",
         "sign_type": "上班",
         "remark": "0"
@@ -300,41 +311,64 @@
         "enabled": true,
         "time": "21:00",
         "weekday": [],
+        "month_day": 0,
         "action": "sign",
         "sign_type": "下班",
         "remark": "8"
       },
       {
-        "_comment": "示例：每天 22:00 发送日报（需启用并配置 Gemini API Key）。",
+        "_comment": "示例：每天 22:00 发送日报。reference_history=true 时日报会参考前几日日报续写，避免每天内容过于雷同（可选，默认关闭）。",
         "name": "每日日报",
         "enabled": false,
         "time": "22:00",
         "weekday": [],
+        "month_day": 0,
         "action": "report",
         "business_type": "day",
         "role": "实习生",
-        "theme": "实习岗位日常工作",
+        "theme": "",
         "month": 1,
         "image": "",
         "generator": "auto",
         "content_file": "",
-        "dry_run": false
+        "dry_run": false,
+        "reference_history": false
       },
       {
-        "_comment": "示例：每周日 21:30 发送周报（weekday=[7] 表示仅周日执行）。",
+        "_comment": "示例：每周日 21:30 发送周报（weekday=[7] 表示仅周日执行）。reference_history=true 时周报会参考本周内的日报内容来写（可选）。",
         "name": "每周周报",
         "enabled": false,
         "time": "21:30",
         "weekday": [7],
+        "month_day": 0,
         "action": "report",
         "business_type": "week",
         "role": "实习生",
-        "theme": "实习岗位工作进展",
+        "theme": "",
         "month": 1,
         "image": "",
         "generator": "auto",
         "content_file": "",
-        "dry_run": false
+        "dry_run": false,
+        "reference_history": true
+      },
+      {
+        "_comment": "示例：每月最后一天 21:30 发送月报（month_day=-1 表示当月最后一天；也可填 1-31 指定几号）。reference_history=true 时月报会参考本月内的日报+周报内容来写（可选）。",
+        "name": "每月月报",
+        "enabled": false,
+        "time": "21:30",
+        "weekday": [],
+        "month_day": -1,
+        "action": "report",
+        "business_type": "month",
+        "role": "实习生",
+        "theme": "",
+        "month": 1,
+        "image": "",
+        "generator": "auto",
+        "content_file": "",
+        "dry_run": false,
+        "reference_history": true
       }
     ]
   }

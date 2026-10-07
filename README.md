@@ -133,12 +133,11 @@ python ai_report.py --role "Java 后端开发实习生" --theme "物流管理系
   --start-date 2026/09/01 --end-date 2026/09/30 \
   --image ./report.jpg --api-key <你的 Gemini API Key>
 
-# 周报（离线模板生成，不调用 AI）
-python ai_report.py --role "前端开发实习生" --business-type week \
-  --start-date 2026/09/22 --end-date 2026/09/28
+# 周报：参考本周日报来写（上方 --reference-history 开启）
+python ai_report.py --business-type week --reference-history
 
-# 日报（日期省略时自动取当天）
-python ai_report.py --role "测试实习生" --business-type day --theme "接口自动化测试"
+# 日报（日期省略时自动取当天；参考前几日日报续写）
+python ai_report.py --role "测试实习生" --business-type day --theme "接口自动化测试" --reference-history
 
 # 只生成和打印载荷，不真正提交
 python ai_report.py --role "测试实习生" --dry-run
@@ -146,7 +145,12 @@ python ai_report.py --role "测试实习生" --dry-run
 
 - 使用的账号即 `config/config.json` 中配置的账号；
 - `--business-type` 支持 `day` 日报 / `week` 周报 / `month` 月报（默认 `month`）；
-- `--role`、`--theme`、`--api-key` 缺省时读取配置 `report` 区块（`api_key` 也可用环境变量 `GEMINI_API_KEY`）；
+- **主题可分别设置**：`report.theme_day` / `report.theme_week` / `report.theme_month` 三个字段各管一类报告；
+  命令行 `--theme` 或时间表任务里的 `theme` 优先级更高（任务级 > 分类型 > 通用）；
+- `--role`、`--api-key` 缺省时读取配置 `report` 区块（`api_key` 也可用环境变量 `GEMINI_API_KEY`）；
+- **参考历史（可选，默认关闭）**：`--reference-history` 或任务里的 `reference_history=true` 时，
+  日报参考前几日的日报、周报参考本周内的日报、月报参考本月内的日报+周报，避免每天内容雷同。
+  历史内容来自本程序成功提交过的报告（自动保存在 `config/report_history.json`，保留最近 120 份）；
 - 未提供 API Key 时使用内置离线模板生成内容；
 - 日期格式为 `2026/09/01`，省略时按报告类型自动推算（日报=当天，周报=本周一到周日，月报=当月）。
 
@@ -158,11 +162,13 @@ python ai_report.py --role "测试实习生" --dry-run
 | ---- | ---- |
 | `name` | 任务名称（唯一，用于去重与手动补跑） |
 | `time` | 执行时间，`HH:MM` |
-| `weekday` | 执行日数组：`[]`=每天，`1`=周一 … `7`=周日（如 `[7]` 仅周日） |
+| `weekday` | 执行日数组：`[]`=每天，`1`=周一 … `7`=周日（如 `[7]` 仅周日，用于「每周什么时候发」） |
+| `month_day` | 每月执行日：`0`=不限，`-1`=每月最后一天，`1-31`=几号（超出当月天数按最后一天；用于「每月什么时候发」） |
 | `action` | `sign` 签到 / `report` 报告 |
 | `sign_type` / `remark` | 签到类型文本 / 直接指定的签到值（remark 优先） |
-| `business_type` | 报告类型：`day` / `week` / `month` |
-| `role` / `theme` | 报告岗位角色 / AI 生成主题 |
+| `business_type` | 报告类型：`day` 日报 / `week` 周报 / `month` 月报 |
+| `role` / `theme` | 报告岗位角色 / 该任务单独的 AI 主题（覆盖配置里的分类型主题） |
+| `reference_history` | 参考历史报告续写（可选，默认关闭）：日报←前几日日报；周报←本周日报；月报←本月日+周报 |
 | `image` / `generator` / `content_file` / `dry_run` | 报告附件 / 生成方式 / 内容文件 / 只生成不提交 |
 
 ```bash

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
 import sys
@@ -113,11 +114,20 @@ def scheduled_datetime(now: datetime, time_text: str) -> datetime:
 
 
 def is_due(task, now: datetime, catch_up_minutes: int, state: dict) -> bool:  # type: ignore[no-untyped-def]
-    # 到点判定：启用 + 星期匹配 + 已过计划时间 + 仍在补跑窗口内 + 今天尚未执行过。
+    # 到点判定：启用 + 星期匹配 + 每月日期匹配 + 已过计划时间 + 仍在补跑窗口内 + 今天尚未执行过。
     if not task.enabled:
         return False
     if task.weekday and now.isoweekday() not in task.weekday:
         return False
+    # month_day：0=不限制；-1=当月最后一天；1-31=几号（当月不足该天数时按最后一天执行）。
+    if task.month_day != 0:
+        days_in_month = calendar.monthrange(now.year, now.month)[1]
+        if task.month_day == -1:
+            target_day = days_in_month
+        else:
+            target_day = min(task.month_day, days_in_month)
+        if now.day != target_day:
+            return False
     scheduled = scheduled_datetime(now, task.time_text)
     if now < scheduled:
         return False
@@ -142,10 +152,19 @@ def mark_done(state: dict, task, result_code: int, now: datetime) -> None:  # ty
 
 def describe_task(task) -> str:  # type: ignore[no-untyped-def]
     # 输出适合展示的单行任务描述。
+    schedule_bits: list[str] = []
     if task.weekday:
-        weekday_text = "/".join(WEEKDAY_LABELS.get(day, str(day)) for day in task.weekday)
+        schedule_bits.append(
+            "/".join(WEEKDAY_LABELS.get(day, str(day)) for day in task.weekday)
+        )
     else:
-        weekday_text = "每天"
+        schedule_bits.append("每天")
+    if task.month_day == -1:
+        schedule_bits.append("每月最后一天")
+    elif task.month_day > 0:
+        schedule_bits.append(f"每月{task.month_day}号")
+    schedule_text = " ".join(schedule_bits)
+
     if task.action == "sign":
         detail = f"签到 {task.sign_type or '默认类型'}"
         if task.remark:
@@ -158,10 +177,12 @@ def describe_task(task) -> str:  # type: ignore[no-untyped-def]
             detail += f" 岗位={task.role}"
         if task.theme:
             detail += f" 主题={task.theme}"
+        if task.reference_history:
+            detail += " [参考历史]"
         if task.dry_run:
             detail += " [dry-run]"
     status_text = "启用" if task.enabled else "停用"
-    return f"{task.time_text}  {weekday_text:<12} {task.action:<7} {detail}  （{task.name}，{status_text}）"
+    return f"{task.time_text}  {schedule_text:<18} {task.action:<7} {detail}  （{task.name}，{status_text}）"
 
 
 def build_sign_overrides(task) -> dict[str, str]:  # type: ignore[no-untyped-def]
@@ -198,6 +219,7 @@ def execute_task(task, config_path: str, dry_run: bool) -> int:  # type: ignore[
         generator=task.generator,
         content_file=task.content_file,
         dry_run=task.dry_run or dry_run,
+        reference_history=task.reference_history,
     )
     if dry_run:
         log(f"[dry-run] 将执行报告任务「{task.name}」 类型={task.business_type} 主题={task.theme or '默认'}")

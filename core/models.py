@@ -106,6 +106,8 @@ class ScheduleTaskConfig:
     time_text: str
     # weekday 表示允许执行的星期集合（1=周一 ... 7=周日），空列表表示每天。
     weekday: list[int]
+    # month_day 表示每月执行日：0=不限制，-1=当月最后一天，1-31=几号（超出当月天数时按最后一天执行）。
+    month_day: int
     # action 表示任务动作：sign 发起签到，report 提交实习报告。
     action: str
     # sign_type 表示签到类型文本（action=sign 时使用，如 上班/下班）。
@@ -128,6 +130,9 @@ class ScheduleTaskConfig:
     content_file: str
     # dry_run 表示只生成不提交。
     dry_run: bool
+    # reference_history 表示生成时是否参考历史报告：
+    # 日报参考前几日日报；周报参考本周内日报；月报参考本月内日报+周报。默认关闭。
+    reference_history: bool
 
 
 @dataclass(slots=True)
@@ -150,8 +155,12 @@ class ReportConfig:
     model: str
     # role 表示默认实习岗位角色。
     role: str
-    # theme 表示默认生成主题。
+    # theme 表示通用兜底主题（可选，旧配置兼容用）。
     theme: str
+    # theme_day / theme_week / theme_month 表示日报/周报/月报各自单独设置的默认主题。
+    theme_day: str
+    theme_week: str
+    theme_month: str
     # generator 表示默认生成方式：auto / gemini / template。
     generator: str
 

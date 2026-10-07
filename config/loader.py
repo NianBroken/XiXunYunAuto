@@ -381,6 +381,27 @@ def load_config(
             is_github_actions,
             source_map,
         ),
+        theme_day=_resolve_value(
+            report_section,
+            secret_overrides,
+            ["report", "theme_day"],
+            is_github_actions,
+            source_map,
+        ),
+        theme_week=_resolve_value(
+            report_section,
+            secret_overrides,
+            ["report", "theme_week"],
+            is_github_actions,
+            source_map,
+        ),
+        theme_month=_resolve_value(
+            report_section,
+            secret_overrides,
+            ["report", "theme_month"],
+            is_github_actions,
+            source_map,
+        ),
         generator=_resolve_value_with_default(
             report_section,
             secret_overrides,
@@ -771,6 +792,14 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
         if day_number not in weekday:
             weekday.append(day_number)
 
+    # month_day 表示每月几号执行：0=不限制，-1=当月最后一天，1-31=几号。
+    try:
+        month_day = int(raw_task.get("month_day", 0))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{field_prefix}.month_day 必须是整数") from exc
+    if month_day < -1 or month_day > 31:
+        raise ConfigError(f"{field_prefix}.month_day 只支持 -1（最后一天）或 0-31")
+
     action = str(raw_task.get("action", "sign")).strip().lower() or "sign"
     if action not in {"sign", "report"}:
         raise ConfigError(f"{field_prefix}.action 只支持 sign 或 report")
@@ -789,6 +818,9 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
     dry_run_value = _parse_bool_value(raw_task.get("dry_run", False))
     if dry_run_value is None:
         raise ConfigError(f"{field_prefix}.dry_run 必须是 true 或 false")
+    reference_value = _parse_bool_value(raw_task.get("reference_history", False))
+    if reference_value is None:
+        raise ConfigError(f"{field_prefix}.reference_history 必须是 true 或 false")
 
     try:
         month = int(raw_task.get("month", 1))
@@ -800,6 +832,7 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
         enabled=enabled_value,
         time_text=normalized_time,
         weekday=weekday,
+        month_day=month_day,
         action=action,
         sign_type=str(raw_task.get("sign_type", "")).strip(),
         remark=str(raw_task.get("remark", "")).strip(),
@@ -811,6 +844,7 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
         generator=str(raw_task.get("generator", "auto")).strip() or "auto",
         content_file=str(raw_task.get("content_file", "")).strip(),
         dry_run=dry_run_value,
+        reference_history=reference_value,
     )
 
 

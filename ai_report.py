@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -59,6 +59,14 @@ REPORT_SECTIONS = [
 REPORT_NAME = {"day": "日报", "week": "周报", "month": "月报"}
 PERIOD_TEXT = {"day": "今日", "week": "本周", "month": "本月"}
 
+# 历史报告记录文件名（与配置文件同目录），用于"参考之前报告"功能。
+# 每份成功提交的报告都会在这里留档；开启 reference_history 后生成时会引用对应范围的历史内容。
+HISTORY_FILE_NAME = "report_history.json"
+# 历史记录容量与引用长度限制，避免文件与提示词无限膨胀。
+HISTORY_MAX_ENTRIES = 120
+REFERENCE_ENTRY_TRIM = 800
+REFERENCE_TOTAL_LIMIT = 6000
+
 # 参考项目中网页端接口使用的浏览器风格请求头。
 WEB_HEADERS = {
     "User-Agent": (
@@ -89,6 +97,9 @@ class ReportOptions:
     dry_run: bool = False
     timeout: int = 60
     token: str = ""
+    # reference_history 为 true 时，生成内容会参考历史报告：
+    # 日报参考前几日日报；周报参考本周内日报；月报参考本月内日报+周报。默认关闭。
+    reference_history: bool = False
 
 
 def parse_args() -> argparse.Namespace:
@@ -153,6 +164,11 @@ def parse_args() -> argparse.Namespace:
         help="直接读取报告内容文件（JSON 数组，可包含原文的 title/content/require/sort 结构）",
     )
     parser.add_argument(
+        "--reference-history",
+        action="store_true",
+        help="生成时参考历史报告（日报参考前几日日报，周报参考本周日报，月报参考本月日+周报）",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="只执行上传与内容生成，打印提交载荷但不真正提交报告"
     )
     parser.add_argument("--timeout", type=int, default=60, help="单次请求超时秒数，默认 60")
@@ -211,6 +227,106 @@ def guess_content_type(path: Path) -> str:
     return "image/jpeg"
 
 
+# ---------------------------------------------------------------------------
+# 历史报告记录（供"参考之前报告"功能使用）
+# ---------------------------------------------------------------------------
+
+def history_path_for(config_path: str) -> Path:
+    return Path(config_path).resolve().parent / HISTORY_FILE_NAME
+
+
+def load_report_history(config_path: str) -> list[dict]:
+    # 历史记录不存在或损坏时按空列表处理，不影响正常生成流程。
+    path = history_path_for(config_path)
+    if not path.exists():
+        return []
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    entries = parsed.get("entries") if isinstance(parsed, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [item for item in entries if isinstance(item, dict)]
+
+
+def save_report_history_entry(config_path: str, entry: dict) -> None:
+    # 每份成功提交的报告都会留档，超出容量上限时丢弃最旧的记录。
+    entries = load_report_history(config_path)
+    entries.append(entry)
+    entries = entries[-HISTORY_MAX_ENTRIES:]
+    try:
+        history_path_for(config_path).write_text(
+            json.dumps({"entries": entries}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        print(f"[历史记录] 保存失败: {exc}")
+
+
+def _parse_history_date(value: object) -> date | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    # 历史记录里的日期是 ISO 格式，报告周期参数是 2026/10/05 形式，这里统一归一化。
+    normalized = text[:10].replace("/", "-").replace(".", "-")
+    try:
+        return date.fromisoformat(normalized)
+    except ValueError:
+        return None
+
+
+def collect_reference_context(
+    config_path: str, business_type: str, start_date: str, end_date: str
+) -> str:
+    # 按报告类型收集需要参考的历史内容：
+    #   day   日报：今天之前的最近 3 份日报；
+    #   week  周报：报告周期内的日报；
+    #   month 月报：报告周期内的日报与周报。
+    entries = load_report_history(config_path)
+    if not entries:
+        return ""
+    range_start = _parse_history_date(start_date)
+    range_end = _parse_history_date(end_date)
+    today = date.today()
+    wanted_types = {"day": {"day"}, "week": {"day"}, "month": {"day", "week"}}.get(
+        business_type, {"day"}
+    )
+
+    selected: list[tuple[date, dict]] = []
+    for item in entries:
+        item_type = str(item.get("type", "")).strip()
+        item_date = _parse_history_date(item.get("date"))
+        if item_type not in wanted_types or item_date is None:
+            continue
+        if business_type == "day":
+            # 日报只参考今天之前的内容，避免引用当天已生成过的报告。
+            if item_date >= today:
+                continue
+        elif range_start and range_end:
+            if not (range_start <= item_date <= range_end):
+                continue
+        selected.append((item_date, item))
+    selected.sort(key=lambda pair: pair[0])
+    selected = selected[-3:] if business_type == "day" else selected[-15:]
+
+    parts: list[str] = []
+    total_length = 0
+    for item_date, item in selected:
+        content = str(item.get("content", "")).strip()
+        if not content:
+            continue
+        if len(content) > REFERENCE_ENTRY_TRIM:
+            content = content[:REFERENCE_ENTRY_TRIM] + "……"
+        item_name = REPORT_NAME.get(str(item.get("type", "")), "报告")
+        block = f"【{item_date.isoformat()} {item_name}】\n{content}"
+        if total_length + len(block) > REFERENCE_TOTAL_LIMIT:
+            break
+        parts.append(block)
+        total_length += len(block)
+    return "\n\n".join(parts)
+
+
 def upload_image(token: str, path: Path, timeout: int) -> str:
     # 上传单张图片，成功时返回服务端返回的 uri 字符串。
     file_bytes = path.read_bytes()
@@ -243,17 +359,23 @@ def upload_image(token: str, path: Path, timeout: int) -> str:
 
 
 def generate_content_template(
-    role: str, theme: str, month: int, business_type: str
+    role: str, theme: str, month: int, business_type: str, reference_text: str = ""
 ) -> str:
     # 离线模板：不依赖 AI 服务也能生成一份结构完整的报告草稿。
     period_text = PERIOD_TEXT.get(business_type, "本月")
     theme_text = theme.strip() or f"{role}岗位的日常工作"
+    continue_text = (
+        "在之前报告内容的基础上，本阶段继续推进了新的任务并完成了相应工作安排；"
+        if reference_text.strip()
+        else ""
+    )
     sections = [
         {
             "title": REPORT_SECTIONS[0]["title"],
             "content": (
                 f"{period_text}为实习第 {month} 个月，我作为{role}，围绕{theme_text}"
                 f"完成了岗位安排的学习任务与开发辅助工作："
+                f"{continue_text}"
                 f"参与需求讨论、按计划完成分配的模块开发与联调、"
                 f"整理测试记录并配合修复缺陷，按时完成{period_text}的实习任务。"
             ),
@@ -293,6 +415,7 @@ def generate_content_gemini(
     month: int,
     business_type: str,
     timeout: int,
+    reference_text: str = "",
 ) -> str:
     # 调用 Gemini 生成报告内容，提示词结构对齐参考项目的 experimental 命令。
     report_name = REPORT_NAME.get(business_type, "月报")
@@ -302,19 +425,31 @@ def generate_content_gemini(
         intro = f"我是{role}。现在要求我回答作为{PERIOD_TEXT.get(business_type, '本月')}实习{report_name}的回复。"
     if theme.strip():
         intro += f"我实习负责的主题是：{theme.strip()}。"
+    if reference_text.strip():
+        intro += "请参考我提供的之前报告内容，保持工作脉络的连续性，但不要与之前完全重复。"
     prompt = (
         intro
         + "以替换content里的内容返回给我，以api的形式返回给我，"
         "不要回复其他的任何信息，不要```json和\\n"
     )
     skeleton = json.dumps(REPORT_SECTIONS, ensure_ascii=False)
-    payload = {
-        "contents": [
-            {"role": "user", "parts": [{"text": prompt}]},
-            {"role": "user", "parts": [{"text": skeleton}]},
-        ]
-    }
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    contents: list[dict] = [{"role": "user", "parts": [{"text": prompt}]}]
+    if reference_text.strip():
+        contents.append(
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": (
+                            "以下是我之前的报告内容（供参考，避免重复）：\n"
+                            + reference_text.strip()
+                        )
+                    }
+                ],
+            }
+        )
+    contents.append({"role": "user", "parts": [{"text": skeleton}]})
+    body = json.dumps({"contents": contents}, ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     status, text = http_request(
         "POST",
@@ -441,7 +576,17 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         return 1
 
     role = options.role.strip() or config.report.role
-    theme = options.theme.strip() or config.report.theme
+    # 主题优先级：任务/命令行单独指定的 theme > 配置中对应报告类型的主题 > 通用兜底主题。
+    theme_by_type = {
+        "day": config.report.theme_day,
+        "week": config.report.theme_week,
+        "month": config.report.theme_month,
+    }
+    theme = (
+        options.theme.strip()
+        or theme_by_type.get(options.business_type, "").strip()
+        or config.report.theme.strip()
+    )
     api_key = (
         options.api_key.strip()
         or config.report.api_key.strip()
@@ -450,12 +595,33 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
     model = options.model.strip() or config.report.model
     generator = (options.generator or config.report.generator or "auto").strip()
 
-    # 2) 生成内容。
+    # 报告周期先解析出来，供历史参考范围过滤和后续提交共用。
+    start_date, end_date = resolve_date_range(
+        options.business_type, options.start_date, options.end_date
+    )
+
+    # 2) 按需收集历史报告作为生成参考（默认关闭，任务里可单独开启）。
+    reference_text = ""
+    if options.reference_history:
+        reference_text = collect_reference_context(
+            config_path, options.business_type, start_date, end_date
+        )
+        if reference_text:
+            print(
+                f"[历史参考] 已收集历史报告内容 {len(reference_text)} 字符"
+                f"（{REPORT_NAME.get(options.business_type, '报告')}参考规则）"
+            )
+        else:
+            print("[历史参考] 暂无可参考的历史报告，按全新内容生成")
+
+    # 3) 生成内容。
     if options.content_file:
         content = Path(options.content_file).read_text(encoding="utf-8").strip()
         print(f"[报告内容] 已从文件读取，共 {len(content)} 字符")
     elif generator == "template" or (generator == "auto" and not api_key):
-        content = generate_content_template(role, theme, options.month, options.business_type)
+        content = generate_content_template(
+            role, theme, options.month, options.business_type, reference_text
+        )
         print("[报告内容] 使用内置离线模板生成")
     else:
         if not api_key:
@@ -463,7 +629,14 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
             return 1
         print(f"[报告内容] 调用 Gemini 生成（模型 {model}）……")
         content = generate_content_gemini(
-            api_key, model, role, theme, options.month, options.business_type, options.timeout
+            api_key,
+            model,
+            role,
+            theme,
+            options.month,
+            options.business_type,
+            options.timeout,
+            reference_text,
         )
         print("[报告内容] Gemini 生成完成")
 
@@ -471,7 +644,7 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         print("[报告内容] 生成结果为空，终止")
         return 1
 
-    # 3) 获取 token。
+    # 4) 获取 token。
     token = options.token.strip()
     if not token:
         print("[登录] 正在登录习讯云获取 token……")
@@ -484,7 +657,7 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
     else:
         print("[登录] 已使用提供的 token")
 
-    # 4) 上传附件（可选，多张图片的 uri 用逗号拼接）。
+    # 5) 上传附件（可选，多张图片的 uri 用逗号拼接）。
     attachment_uris: list[str] = []
     for image_path in options.images:
         path = Path(image_path)
@@ -497,10 +670,7 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         attachment_uris.append(uri)
         print(f"[上传附件] uri = {uri}")
 
-    # 5) 提交报告。
-    start_date, end_date = resolve_date_range(
-        options.business_type, options.start_date, options.end_date
-    )
+    # 6) 提交报告。
     submit_data = {
         "business_type": options.business_type,
         "start_date": start_date,
@@ -530,6 +700,21 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         payload = {}
     if payload.get("code") == 20000:
         print("[提交] 报告提交成功")
+        # 成功提交后写入本地历史记录，供后续"参考之前报告"使用。
+        save_report_history_entry(
+            config_path,
+            {
+                "type": options.business_type,
+                "date": date.today().isoformat(),
+                "start_date": start_date,
+                "end_date": end_date,
+                "role": role,
+                "theme": theme,
+                "content": content,
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            },
+        )
+        print("[历史记录] 已保存本次报告内容")
         return 0
     print("[提交] 报告提交失败，请根据响应信息检查参数或稍后重试")
     return 1
@@ -555,6 +740,7 @@ def main() -> int:
         dry_run=args.dry_run,
         timeout=args.timeout,
         token=args.token,
+        reference_history=args.reference_history,
     )
     return run_report_pipeline(options, args.config)
 

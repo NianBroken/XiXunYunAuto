@@ -7,5 +7,6 @@ output/raw_responses/
 config/config.json
 config/device_identity.json
 config/scheduler_state.json
+config/report_history.json
 logs/
 *.har

@@ -128,7 +128,16 @@ def read_editable_config(config_path: str) -> dict:
         },
         "report": {
             key: _spec_value(report.get(key))
-            for key in ("api_key", "model", "role", "theme", "generator")
+            for key in (
+                "api_key",
+                "model",
+                "role",
+                "theme",
+                "theme_day",
+                "theme_week",
+                "theme_month",
+                "generator",
+            )
         },
         "schedule": {
             "enabled": _spec_bool(schedule.get("enabled"), True),
@@ -207,7 +216,16 @@ def save_editable_config(config_path: str, payload: dict) -> None:
     report_payload = payload.get("report", {})
     if report_payload:
         report = raw.setdefault("report", {})
-        for key in ("api_key", "model", "role", "theme", "generator"):
+        for key in (
+            "api_key",
+            "model",
+            "role",
+            "theme",
+            "theme_day",
+            "theme_week",
+            "theme_month",
+            "generator",
+        ):
             if key in report_payload:
                 _set_spec_value(report, key, str(report_payload.get(key, "")).strip())
 
@@ -428,7 +446,9 @@ INDEX_HTML = r"""<!doctype html>
       <label>Gemini API Key（留空用离线模板）<input type="password" id="rep_api_key"></label>
       <label>Gemini 模型<input type="text" id="rep_model"></label>
       <label>默认岗位角色<input type="text" id="rep_role"></label>
-      <label>默认生成主题<input type="text" id="rep_theme"></label>
+      <label>日报主题<input type="text" id="rep_theme_day" placeholder="日报单独设置的主题"></label>
+      <label>周报主题<input type="text" id="rep_theme_week" placeholder="周报单独设置的主题"></label>
+      <label>月报主题<input type="text" id="rep_theme_month" placeholder="月报单独设置的主题"></label>
       <label>生成方式<select id="rep_generator">
         <option value="auto">auto（有 Key 用 AI）</option>
         <option value="gemini">gemini</option>
@@ -498,6 +518,7 @@ INDEX_HTML = r"""<!doctype html>
         <option value="sign">签到</option>
         <option value="report">报告</option>
       </select></label>
+      <label>每月执行日（0=不限，-1=月末，月报用）<input type="number" class="t-month-day" min="-1" max="31" value="0"></label>
     </div>
     <div class="days" style="margin-top:8px">
       执行日（不勾选=每天）：
@@ -532,6 +553,9 @@ INDEX_HTML = r"""<!doctype html>
       <label style="flex-direction:row;align-items:center;gap:6px">只生成不提交
         <input type="checkbox" class="t-dryrun">
       </label>
+      <label style="flex-direction:row;align-items:center;gap:6px">参考历史报告（日报←前几日日报 / 周报←本周日报 / 月报←本月日+周报）
+        <input type="checkbox" class="t-reference">
+      </label>
     </div>
   </div>
 </template>
@@ -559,7 +583,8 @@ function applyConfigToForm(cfg){
     ntf_push_url: cfg.notification.push_url, ntf_device_key: cfg.notification.device_key,
     ntf_group: cfg.notification.group,
     rep_api_key: cfg.report.api_key, rep_model: cfg.report.model,
-    rep_role: cfg.report.role, rep_theme: cfg.report.theme,
+    rep_role: cfg.report.role, rep_theme_day: cfg.report.theme_day,
+    rep_theme_week: cfg.report.theme_week, rep_theme_month: cfg.report.theme_month,
     api_app_version: cfg.api.app_version, api_platform: cfg.api.platform,
     api_system_version: cfg.api.system_version, api_device_model: cfg.api.device_model,
     api_uuid: cfg.api.uuid, api_registration_id: cfg.api.registration_id,
@@ -595,6 +620,7 @@ function buildTaskCard(task){
   q('.t-title').textContent = task.name || '新任务';
   q('.t-name').addEventListener('input', e => { q('.t-title').textContent = e.target.value || '新任务'; });
   q('.t-time').value = task.time || '07:00';
+  q('.t-month-day').value = task.month_day ?? 0;
   q('.t-action').value = task.action || 'sign';
   q('.t-enabled').checked = task.enabled !== false;
   q('.t-sign-type').value = task.sign_type || '';
@@ -607,6 +633,7 @@ function buildTaskCard(task){
   q('.t-generator').value = task.generator || 'auto';
   q('.t-content-file').value = task.content_file || '';
   q('.t-dryrun').checked = !!task.dry_run;
+  q('.t-reference').checked = !!task.reference_history;
   const days = new Set((task.weekday || []).map(String));
   node.querySelectorAll('.t-day').forEach(cb => { cb.checked = days.has(cb.value); });
 
@@ -635,6 +662,7 @@ function collectTasks(){
       enabled: q('.t-enabled').checked,
       time: q('.t-time').value || '07:00',
       weekday: Array.from(node.querySelectorAll('.t-day:checked')).map(cb => parseInt(cb.value, 10)),
+      month_day: parseInt(q('.t-month-day').value || '0', 10),
       action: q('.t-action').value,
       sign_type: q('.t-sign-type').value.trim(),
       remark: q('.t-remark').value.trim(),
@@ -646,6 +674,7 @@ function collectTasks(){
       generator: q('.t-generator').value,
       content_file: q('.t-content-file').value.trim(),
       dry_run: q('.t-dryrun').checked,
+      reference_history: q('.t-reference').checked,
     };
   }).filter(task => task.name || task.sign_type || task.theme);
 }
@@ -675,7 +704,9 @@ function collectConfig(){
     },
     report: {
       api_key: $('rep_api_key').value, model: $('rep_model').value,
-      role: $('rep_role').value, theme: $('rep_theme').value,
+      role: $('rep_role').value,
+      theme_day: $('rep_theme_day').value, theme_week: $('rep_theme_week').value,
+      theme_month: $('rep_theme_month').value,
       generator: $('rep_generator').value,
     },
     schedule: {
