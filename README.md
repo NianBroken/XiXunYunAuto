@@ -68,11 +68,31 @@
 
    Windows 用户也可以直接双击 `run_local.bat`（会自动安装依赖并执行）。
 
-5. 设置每天自动运行（可选）：
+5. 设置每天自动打卡（7:00 上班 / 21:00 下班）：
 
-   - Windows：任务计划程序 → 创建基本任务 → 触发器“每天” → 操作“启动程序”选择 `run_local.bat`；
-   - Linux/macOS：`crontab -e` 添加一行，例如每天 8:00 执行：
-     `0 8 * * * cd /path/to/XiXunYunAuto && python main.py >> sign.log 2>&1`
+   Windows 下运行一次注册脚本，会自动创建两个计划任务：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File setup_schedule.ps1
+   ```
+
+   | 计划任务 | 时间 | 执行脚本 | 签到类型 |
+   | ---- | ---- | ---- | ---- |
+   | `XiXunYun-Morning-0700` | 每天 7:00 | `run_morning.bat` | 上班（remark=0） |
+   | `XiXunYun-Evening-2100` | 每天 21:00 | `run_evening.bat` | 下班（remark=8） |
+
+   - 运行日志：`logs/signin_morning.log`、`logs/signin_evening.log`；
+   - 删除计划任务：`powershell -ExecutionPolicy Bypass -File remove_schedule.ps1`；
+   - 计划任务默认「仅在用户登录时运行」；如需未登录也执行，在「任务计划程序」中把对应任务的
+     安全选项改为「不管用户是否登录都要运行」并输入 Windows 密码；
+   - Linux / macOS（crontab 两条）：
+
+     ```cron
+     0 7  * * * cd /path/to/XiXunYunAuto && XIXUNYUN_SIGN_REMARK=0 python main.py >> logs/signin_morning.log 2>&1
+     0 21 * * * cd /path/to/XiXunYunAuto && XIXUNYUN_SIGN_REMARK=8 python main.py >> logs/signin_evening.log 2>&1
+     ```
+
+   - 手动运行一次（按配置默认「上班」）：双击 `run_local.bat` 或执行 `python main.py`。
 
 ### 本地环境变量（可选）
 
@@ -134,6 +154,13 @@ python ai_report.py --role "测试实习生" --dry-run
 ## 推送服务
 
 默认使用 [Bark](https://bark.day.app/#/tutorial) 推送服务。
+
+已按你的 Bark 配置填写完成（device_key：`nnq4YQWBWe3GvThgHgTFsf`，group：习讯云，ttl：600）。
+发送一条测试通知验证配置：
+
+```powershell
+python query_status.py --test-push
+```
 
 项目采用了较多模块化设计，因此可以通过手动修改 `messaging\notifier.py` 和 `config\config.json` 中的相关代码，或将 `messaging\notifier.py` 和 `config\config.json` 中的相关代码发送给 AI 辅助修改，快速自定义为任意推送服务。
 

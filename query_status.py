@@ -26,7 +26,59 @@ def parse_args() -> argparse.Namespace:
         default=os.getenv("XIXUNYUN_CONFIG_PATH", "config/config.json"),
         help="配置文件路径，默认 config/config.json",
     )
+    parser.add_argument(
+        "--test-push",
+        action="store_true",
+        help="只发送一条测试推送（不登录、不签到），用于验证 Bark 配置是否生效",
+    )
     return parser.parse_args()
+
+
+def send_test_push(config_path: str) -> int:
+    # 只加载配置并发送一条测试通知，不会登录习讯云，也不会发起签到。
+    from config.loader import load_config
+    from messaging.notifier import send_notification
+    from support.time_utils import format_datetime, now_in_timezone
+
+    try:
+        config = load_config(config_path, False)
+    except Exception as exc:  # noqa: BLE001
+        print(f"配置加载失败: {exc}")
+        return 1
+    if not config.notification.enabled:
+        print("notification.enabled 为 false，请先在 config/config.json 中开启推送。")
+        return 1
+
+    variables = {
+        "title": "习讯云自动签到·推送测试",
+        "current_time": format_datetime(
+            now_in_timezone(config.runtime.timezone_name),
+            config.runtime.time_format,
+        ),
+        "body": (
+            "如果你收到这条消息，说明 Bark 推送配置已生效。\n"
+            "之后每天 7:00 / 21:00 的签到结果都会以同样方式推送到手机。"
+        ),
+    }
+    try:
+        response = send_notification(
+            config.notification.request_template,
+            variables,
+            config.runtime.request_timeout_seconds,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"测试推送发送失败: {exc}")
+        return 1
+
+    print(f"推送 HTTP 状态码: {response['http_status']}")
+    print(f"推送响应: {str(response['raw_text'])[:300]}")
+    json_body = response.get("json_body")
+    code = json_body.get("code") if isinstance(json_body, dict) else None
+    if code in (200, "200") or (response["http_status"] == 200 and code is None):
+        print("测试推送已发送，请查看手机通知。")
+        return 0
+    print("推送返回非成功状态，请检查 device_key 是否填写正确。")
+    return 1
 
 
 def build_services(config):  # type: ignore[no-untyped-def]
@@ -78,6 +130,11 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = parse_args()
+
+    if args.test_push:
+        # --test-push 是独立分支：只发推送，不进入登录和查询流程。
+        return send_test_push(args.config)
+
     os.environ.setdefault("XIXUNYUN_CONFIG_PATH", args.config)
 
     # 复用主程序中的请求构造与业务函数，保证自查脚本和正式流程使用完全一致的请求形态。
