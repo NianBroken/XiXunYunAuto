@@ -85,9 +85,9 @@ class ApiConfig:
     system_version: str
     # device_model 对应表单 model 字段。
     device_model: str
-    # uuid 对应表单 uuid 字段，留空时由程序随机生成。
+    # uuid 对应表单 uuid 字段：配置留空时由程序生成一次并持久化，长期固定。
     uuid: str
-    # registration_id 对应表单 registration_id 字段，留空时由程序随机生成。
+    # registration_id 对应表单 registration_id 字段：配置留空时由程序生成一次并持久化，长期固定。
     registration_id: str
     # user_agent 允许完整覆盖 User-Agent，留空时按版本号自动拼接。
     user_agent: str

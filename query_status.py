@@ -9,8 +9,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import uuid
-import secrets
 from pathlib import Path
 
 # 保证从仓库根目录导入模块时行为一致。
@@ -97,10 +95,9 @@ def main() -> int:
     client, retry_manager, logger = build_services(config)
     snapshot = app.ExecutionSnapshot(environment_label="本地自查")
 
-    # 设备标识与请求头构造逻辑与主流程保持一致。
+    # 设备标识与请求头构造逻辑与主流程保持一致：配置留空时也会固定保存，不会随机变化。
     app_version = app.resolve_app_version(config)
-    device_uuid = config.api.uuid or str(uuid.uuid4()).upper()
-    registration_id = config.api.registration_id or secrets.token_hex(10)
+    device_uuid, registration_id, _identity_source = app.resolve_device_identity(config)
     app_headers = build_app_headers(
         app_version, config.api.system_version, user_agent=config.api.user_agent
     )

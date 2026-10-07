@@ -19,7 +19,6 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -355,8 +354,7 @@ def login_and_get_token(config_path: str, timeout: int) -> str:
     snapshot = app.ExecutionSnapshot(environment_label="AI 报告")
     try:
         app_version = app.resolve_app_version(config)
-        device_uuid = config.api.uuid or str(uuid.uuid4()).upper()
-        registration_id = config.api.registration_id or secrets.token_hex(10)
+        device_uuid, registration_id, _identity_source = app.resolve_device_identity(config)
         app_headers = build_app_headers(
             app_version,
             config.api.system_version,

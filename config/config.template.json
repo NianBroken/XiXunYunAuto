@@ -114,12 +114,12 @@
       "env_name": "XIXUNYUN_API_MODEL"
     },
     "uuid": {
-      "_comment": "uuid 的 value 表示设备 UUID。留空时程序每次运行都会随机生成一个，避免长期复用同一设备指纹。env_name 表示对应的环境变量名。",
+      "_comment": "uuid 的 value 表示设备 UUID。已按 HAR 固定填写；留空时程序会生成一次并保存到 config/device_identity.json，长期保持同一个设备身份。env_name 表示对应的环境变量名。",
       "value": "",
       "env_name": "XIXUNYUN_API_UUID"
     },
     "registration_id": {
-      "_comment": "registration_id 的 value 表示推送注册 ID。留空时程序每次运行都会随机生成一个。env_name 表示对应的环境变量名。",
+      "_comment": "registration_id 的 value 表示推送注册 ID。已按 HAR 固定填写；留空时程序会生成一次并保存到 config/device_identity.json，长期保持同一个设备身份。env_name 表示对应的环境变量名。",
       "value": "",
       "env_name": "XIXUNYUN_API_REGISTRATION_ID"
     },

@@ -21,7 +21,7 @@
 | ---- | ---- | ---- | ---- |
 | User-Agent | `saas/4.6.76 (iPhone; iOS 27.0; Scale/3.00)` | Android WebView UA | 改为按 `api.app_version` + `api.system_version` 自动拼接，可用 `api.user_agent` 覆盖 |
 | 登录查询参数 | `platform=1&from=app&school_id=2186&version=4.6.76` | 仅 `version` | 补齐全部参数 |
-| 登录表单 | `account/app_id/app_version/from/model/password/platform/registration_id/request_source/school_id/system/uuid/version` | 仅 `account/password/school_id/request_source` | 按 HAR 逐字段补齐；`uuid`、`registration_id` 留空时每次运行随机生成 |
+| 登录表单 | `account/app_id/app_version/from/model/password/platform/registration_id/request_source/school_id/system/uuid/version` | 仅 `account/password/school_id/request_source` | 按 HAR 逐字段补齐；`uuid`、`registration_id` 已按 HAR 固定填写，留空时也会生成一次并持久化，不再每次随机 |
 | 登录版本号 | `4.6.76` | 按年份推导得 `5.2.0` | 默认改为 HAR 验证过的 `4.6.76`，支持配置覆盖；填 `auto` 才走年份推导 |
 | 签到主页查询 | `platform/school_id/from/token/version/entrance_year=2024/graduate_year=2027/month_date=2026-10` | 仅 `token` | 补齐全部参数；`entrance_year`/`graduate_year` 取自登录响应，缺失回退 `0` |
 | `month_date` 格式 | `2026-10`（月份无前导零） | 未发送 | 新增 `current_month_text()`，格式 `YYYY-M` |

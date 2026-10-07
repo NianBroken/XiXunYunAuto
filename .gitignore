@@ -5,3 +5,4 @@ __pycache__/
 *.pyo
 output/raw_responses/
 config/config.json
+config/device_identity.json

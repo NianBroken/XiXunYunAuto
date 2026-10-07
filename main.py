@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import os
-import secrets
 import time
 import traceback
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,6 +42,7 @@ from messaging.notifier import send_notification
 from messaging.summary_builder import build_summary
 from security.location_encryptor import encrypt_coordinate
 from support.address_utils import extract_province_city, format_coordinate_plaintext
+from support.device_identity import resolve_device_identity
 from support.logging_utils import RunLogger
 from support.response_recorder import ResponseRecorder
 from support.time_utils import (
@@ -98,15 +97,14 @@ def main() -> int:
             logger,
         )
 
-        # 参考 HAR 复刻真实客户端的接口特征：解析实际使用的版本号并生成一次性设备标识。
-        # uuid 与 registration_id 只在配置留空时随机生成，每次运行都不同，避免长期复用同一设备指纹。
+        # 参考 HAR 复刻真实客户端的接口特征：解析实际使用的版本号并固定设备标识。
+        # uuid 与 registration_id 已按 HAR 填写；配置留空时也会生成一次并保存到
+        # config/device_identity.json，保证长期使用同一个设备身份，不会每次运行都变化。
         app_version = resolve_app_version(config)
-        device_uuid = config.api.uuid or str(uuid.uuid4()).upper()
-        registration_id = config.api.registration_id or secrets.token_hex(10)
-        if not config.api.uuid:
-            # 自动生成的值在来源表中标记为程序默认值，避免 Summary 显示成“未提供”。
+        device_uuid, registration_id, identity_source = resolve_device_identity(config)
+        if identity_source != "json":
+            # 设备标识来自本地状态文件或程序生成时，来源表中标记为程序默认值。
             config.source_map["api.uuid"] = "default"
-        if not config.api.registration_id:
             config.source_map["api.registration_id"] = "default"
         app_headers = build_app_headers(
             app_version,
