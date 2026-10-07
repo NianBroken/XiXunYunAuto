@@ -216,7 +216,6 @@ def execute_task(task, config_path: str, dry_run: bool) -> int:  # type: ignore[
         month=task.month,
         business_type=task.business_type,
         images=images,
-        generator=task.generator,
         content_file=task.content_file,
         dry_run=task.dry_run or dry_run,
         reference_history=task.reference_history,

@@ -23,7 +23,7 @@
 
 5. 本地 Web 管理界面（`webui.py`）：可视化编辑账号登录信息、签到信息、推送与报告配置、时间表。
 
-6. 本地状态自查（`query_status.py`）与 AI 实习报告工具（`ai_report.py`，Gemini / 离线模板）。
+6. 本地状态自查（`query_status.py`）与 AI 实习报告工具（`ai_report.py`，OpenAI 兼容接口）。
 
 ## 本地运行（推荐）
 
@@ -127,13 +127,19 @@ python query_status.py
 
 流程与 `xixunyunsign` 的自动报告命令一致：登录 → 上传图片附件 → AI 生成内容 → 提交报告。
 
+AI 内容生成使用 **OpenAI 兼容接口**（`{base_url}/chat/completions`），可对接 OpenAI、DeepSeek、
+OneAPI、各类中转或自建服务，只需在配置里填 `report.base_url` / `report.api_key` / `report.model`。
+
 ```bash
-# 月报（Gemini 生成，带主题）
+# 月报（AI 生成，带主题）
 python ai_report.py --role "Java 后端开发实习生" --theme "物流管理系统后端开发" --month 2 \
   --start-date 2026/09/01 --end-date 2026/09/30 \
-  --image ./report.jpg --api-key <你的 Gemini API Key>
+  --image ./report.jpg --model gpt-4o-mini
 
-# 周报：参考本周日报来写（上方 --reference-history 开启）
+# 使用中转/自建接口（命令行临时覆盖）
+python ai_report.py --base-url https://your-relay.example.com/v1 --api-key sk-xxx --model deepseek-chat
+
+# 周报：参考本周日报来写（--reference-history 开启）
 python ai_report.py --business-type week --reference-history
 
 # 日报（日期省略时自动取当天；参考前几日日报续写）
@@ -147,11 +153,11 @@ python ai_report.py --role "测试实习生" --dry-run
 - `--business-type` 支持 `day` 日报 / `week` 周报 / `month` 月报（默认 `month`）；
 - **主题可分别设置**：`report.theme_day` / `report.theme_week` / `report.theme_month` 三个字段各管一类报告；
   命令行 `--theme` 或时间表任务里的 `theme` 优先级更高（任务级 > 分类型 > 通用）；
-- `--role`、`--api-key` 缺省时读取配置 `report` 区块（`api_key` 也可用环境变量 `GEMINI_API_KEY`）；
+- `--base-url` / `--api-key` / `--model` 缺省时读取配置 `report` 区块
+  （也可用环境变量 `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`）；
 - **参考历史（可选，默认关闭）**：`--reference-history` 或任务里的 `reference_history=true` 时，
   日报参考前几日的日报、周报参考本周内的日报、月报参考本月内的日报+周报，避免每天内容雷同。
   历史内容来自本程序成功提交过的报告（自动保存在 `config/report_history.json`，保留最近 120 份）；
-- 未提供 API Key 时使用内置离线模板生成内容；
 - 日期格式为 `2026/09/01`，省略时按报告类型自动推算（日报=当天，周报=本周一到周日，月报=当月）。
 
 ### 3. 每日任务时间表（scheduler.py）
@@ -169,7 +175,7 @@ python ai_report.py --role "测试实习生" --dry-run
 | `business_type` | 报告类型：`day` 日报 / `week` 周报 / `month` 月报 |
 | `role` / `theme` | 报告岗位角色 / 该任务单独的 AI 主题（覆盖配置里的分类型主题） |
 | `reference_history` | 参考历史报告续写（可选，默认关闭）：日报←前几日日报；周报←本周日报；月报←本月日+周报 |
-| `image` / `generator` / `content_file` / `dry_run` | 报告附件 / 生成方式 / 内容文件 / 只生成不提交 |
+| `image` / `content_file` / `dry_run` | 报告附件 / 内容文件（填写后跳过 AI） / 只生成不提交 |
 
 ```bash
 python scheduler.py list                     # 查看时间表

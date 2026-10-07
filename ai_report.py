@@ -2,14 +2,15 @@
 # 流程参考 Turris-Babel/xixunyunsign 项目的 experimental（自动报告）命令，用 Python 重写：
 #   1. 登录习讯云获取 token（也可通过 --token 直接复用已有 token）；
 #   2. 上传报告图片附件到 /file/form（multipart 表单：addFile + input_name=addFile + business=report）；
-#   3. 生成报告内容：优先调用 Gemini API，未提供 Key 时使用内置离线模板；
+#   3. 生成报告内容：调用 OpenAI 兼容接口（/chat/completions），可对接任意中转/自建服务；
 #   4. 提交报告到 /Reports/StudentOperator（business_type / start_date / end_date / content / attachment）。
 #
 # 本文件同时被 scheduler.py（定时任务）直接调用：run_report_pipeline() 是可复用的执行入口。
 #
 # 常用示例：
-#   python ai_report.py --role "Java 后端开发实习生" --month 2 --start-date 2026/09/01 --end-date 2026/09/30 --image ./report.jpg --api-key $env:GEMINI_API_KEY
-#   python ai_report.py --business-type week --theme "物流系统后端开发" --dry-run
+#   python ai_report.py --role "Java 后端开发实习生" --month 2 --theme "物流系统后端开发" \
+#     --base-url https://api.openai.com/v1 --api-key $env:OPENAI_API_KEY --model gpt-4o-mini --dry-run
+#   python ai_report.py --business-type week --reference-history
 from __future__ import annotations
 
 import argparse
@@ -33,10 +34,8 @@ if str(REPO_ROOT) not in sys.path:
 UPLOAD_URL_TEMPLATE = "https://api.xixunyun.com/file/form?token={token}"
 # 报告提交接口地址。
 REPORT_URL_TEMPLATE = "https://api.xixunyun.com/Reports/StudentOperator?token={token}"
-# Gemini 生成接口地址模板。
-GEMINI_URL_TEMPLATE = (
-    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-)
+# OpenAI 兼容接口的默认地址（可在配置 report.base_url 中修改）。
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 
 # 报告三个固定小节（标题、排序与参考项目保持一致）。
 REPORT_SECTIONS = [
@@ -90,9 +89,10 @@ class ReportOptions:
     start_date: str = ""
     end_date: str = ""
     images: list[str] = field(default_factory=list)
+    # api_key / base_url / model 描述使用的 OpenAI 兼容接口。
     api_key: str = ""
+    base_url: str = ""
     model: str = ""
-    generator: str = ""
     content_file: str = ""
     dry_run: bool = False
     timeout: int = 60
@@ -143,20 +143,19 @@ def parse_args() -> argparse.Namespace:
         help="报告图片附件路径，可重复传入多张；不传则附件为空",
     )
     parser.add_argument(
+        "--base-url",
+        default="",
+        help="OpenAI 兼容接口地址（默认读取配置 report.base_url，再默认 https://api.openai.com/v1）",
+    )
+    parser.add_argument(
         "--api-key",
         default="",
-        help="Gemini API Key；留空时读取配置 report.api_key / 环境变量 GEMINI_API_KEY，仍为空则使用离线模板",
+        help="AI 接口 Key；留空时读取配置 report.api_key / 环境变量 OPENAI_API_KEY",
     )
     parser.add_argument(
         "--model",
         default="",
-        help="Gemini 模型名（默认读取配置 report.model，再默认 gemini-1.5-flash）",
-    )
-    parser.add_argument(
-        "--generator",
-        choices=["", "auto", "gemini", "template"],
-        default="",
-        help="内容生成方式：auto（有 Key 用 Gemini，否则模板）/ gemini / template",
+        help="模型名（默认读取配置 report.model，再默认 gpt-4o-mini）",
     )
     parser.add_argument(
         "--content-file",
@@ -358,56 +357,8 @@ def upload_image(token: str, path: Path, timeout: int) -> str:
     return uri
 
 
-def generate_content_template(
-    role: str, theme: str, month: int, business_type: str, reference_text: str = ""
-) -> str:
-    # 离线模板：不依赖 AI 服务也能生成一份结构完整的报告草稿。
-    period_text = PERIOD_TEXT.get(business_type, "本月")
-    theme_text = theme.strip() or f"{role}岗位的日常工作"
-    continue_text = (
-        "在之前报告内容的基础上，本阶段继续推进了新的任务并完成了相应工作安排；"
-        if reference_text.strip()
-        else ""
-    )
-    sections = [
-        {
-            "title": REPORT_SECTIONS[0]["title"],
-            "content": (
-                f"{period_text}为实习第 {month} 个月，我作为{role}，围绕{theme_text}"
-                f"完成了岗位安排的学习任务与开发辅助工作："
-                f"{continue_text}"
-                f"参与需求讨论、按计划完成分配的模块开发与联调、"
-                f"整理测试记录并配合修复缺陷，按时完成{period_text}的实习任务。"
-            ),
-            "require": "1",
-            "sort": 1,
-        },
-        {
-            "title": REPORT_SECTIONS[1]["title"],
-            "content": (
-                f"通过{period_text}围绕{theme_text}的实践，"
-                f"我进一步熟悉了{role}岗位的协作流程与工具链，"
-                f"提升了代码规范意识、问题定位能力和文档整理能力，"
-                f"能够独立完成常规任务并在组内评审中吸收改进建议。"
-            ),
-            "require": "0",
-            "sort": 2,
-        },
-        {
-            "title": REPORT_SECTIONS[2]["title"],
-            "content": (
-                "在复杂业务理解与边界场景处理上还不够熟练，"
-                "希望老师在后续实习中给予业务背景和设计思路方面的指导，"
-                "帮助我进一步提高独立解决问题的能力。"
-            ),
-            "require": "0",
-            "sort": 3,
-        },
-    ]
-    return json.dumps(sections, ensure_ascii=False)
-
-
-def generate_content_gemini(
+def generate_content_ai(
+    base_url: str,
     api_key: str,
     model: str,
     role: str,
@@ -417,7 +368,8 @@ def generate_content_gemini(
     timeout: int,
     reference_text: str = "",
 ) -> str:
-    # 调用 Gemini 生成报告内容，提示词结构对齐参考项目的 experimental 命令。
+    # 调用 OpenAI 兼容的 Chat Completions 接口生成报告内容。
+    # 可对接 OpenAI / DeepSeek / OneAPI / 各类中转服务，只需 base_url + api_key + model。
     report_name = REPORT_NAME.get(business_type, "月报")
     if business_type == "month":
         intro = f"我是{role}。现在要求我回答作为第{month}个月实习{report_name}的回复。"
@@ -426,48 +378,49 @@ def generate_content_gemini(
     if theme.strip():
         intro += f"我实习负责的主题是：{theme.strip()}。"
     if reference_text.strip():
-        intro += "请参考我提供的之前报告内容，保持工作脉络的连续性，但不要与之前完全重复。"
-    prompt = (
+        intro += "请参考提供的之前报告内容，保持工作脉络的连续性，但不要与之前完全重复。"
+
+    system_prompt = "你是一名实习报告写作助手，只输出要求的 JSON 内容，不输出任何其他文字。"
+    user_prompt = (
         intro
-        + "以替换content里的内容返回给我，以api的形式返回给我，"
-        "不要回复其他的任何信息，不要```json和\\n"
+        + "请以 JSON 数组形式返回替换 content 后的完整结果，不要 markdown 代码块，不要多余文字。"
     )
-    skeleton = json.dumps(REPORT_SECTIONS, ensure_ascii=False)
-    contents: list[dict] = [{"role": "user", "parts": [{"text": prompt}]}]
     if reference_text.strip():
-        contents.append(
-            {
-                "role": "user",
-                "parts": [
-                    {
-                        "text": (
-                            "以下是我之前的报告内容（供参考，避免重复）：\n"
-                            + reference_text.strip()
-                        )
-                    }
-                ],
-            }
-        )
-    contents.append({"role": "user", "parts": [{"text": skeleton}]})
-    body = json.dumps({"contents": contents}, ensure_ascii=False).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
-    status, text = http_request(
-        "POST",
-        GEMINI_URL_TEMPLATE.format(model=model, key=api_key),
-        headers,
-        body,
-        timeout,
+        user_prompt += "\n\n以下是我之前的报告内容（供参考，避免重复）：\n" + reference_text.strip()
+    user_prompt += (
+        "\n\n模板（保持结构与字段不变，填充各段 content 内容）：\n"
+        + json.dumps(REPORT_SECTIONS, ensure_ascii=False)
     )
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.8,
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    url = base_url.rstrip("/") + "/chat/completions"
+    status, text = http_request("POST", url, headers, body, timeout)
     if status != 200:
-        raise RuntimeError(f"Gemini 调用失败: HTTP {status} {text[:300]}")
+        raise RuntimeError(f"AI 接口调用失败: HTTP {status} {text[:300]}")
     parsed = json.loads(text)
-    candidates = parsed.get("candidates") or []
-    if not candidates:
-        raise RuntimeError(f"Gemini 响应缺少 candidates: {text[:300]}")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    if not parts:
-        raise RuntimeError(f"Gemini 响应缺少 content.parts: {text[:300]}")
-    return str(parts[0].get("text", "")).strip()
+    choices = parsed.get("choices") or []
+    if not choices:
+        raise RuntimeError(f"AI 接口响应缺少 choices: {text[:300]}")
+    content = str((choices[0].get("message") or {}).get("content", "")).strip()
+    if not content:
+        raise RuntimeError(f"AI 接口响应内容为空: {text[:300]}")
+    # 容忍模型偶尔用 markdown 代码块包裹 JSON 的情况。
+    if content.startswith("```"):
+        content = content.strip("`").strip()
+        if content.lower().startswith("json"):
+            content = content[4:].strip()
+    return content
 
 
 def resolve_date_range(
@@ -590,10 +543,14 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
     api_key = (
         options.api_key.strip()
         or config.report.api_key.strip()
-        or os.getenv("GEMINI_API_KEY", "").strip()
+        or os.getenv("OPENAI_API_KEY", "").strip()
+    )
+    base_url = (
+        options.base_url.strip()
+        or config.report.base_url.strip()
+        or DEFAULT_OPENAI_BASE_URL
     )
     model = options.model.strip() or config.report.model
-    generator = (options.generator or config.report.generator or "auto").strip()
 
     # 报告周期先解析出来，供历史参考范围过滤和后续提交共用。
     start_date, end_date = resolve_date_range(
@@ -614,31 +571,37 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         else:
             print("[历史参考] 暂无可参考的历史报告，按全新内容生成")
 
-    # 3) 生成内容。
+    # 3) 生成内容（仅 AI 生成；如需完全自定义内容可改用 content_file）。
     if options.content_file:
         content = Path(options.content_file).read_text(encoding="utf-8").strip()
         print(f"[报告内容] 已从文件读取，共 {len(content)} 字符")
-    elif generator == "template" or (generator == "auto" and not api_key):
-        content = generate_content_template(
-            role, theme, options.month, options.business_type, reference_text
-        )
-        print("[报告内容] 使用内置离线模板生成")
     else:
         if not api_key:
-            print("[报告内容] 未提供 Gemini API Key，且强制使用 gemini 生成模式")
+            print(
+                "[报告内容] 未配置 AI 接口 api_key"
+                "（可在配置 report.api_key 或环境变量 OPENAI_API_KEY 中填写）"
+            )
             return 1
-        print(f"[报告内容] 调用 Gemini 生成（模型 {model}）……")
-        content = generate_content_gemini(
-            api_key,
-            model,
-            role,
-            theme,
-            options.month,
-            options.business_type,
-            options.timeout,
-            reference_text,
-        )
-        print("[报告内容] Gemini 生成完成")
+        if not model:
+            print("[报告内容] 未配置模型名称（report.model）")
+            return 1
+        print(f"[报告内容] 调用 AI 生成（{base_url} · {model}）……")
+        try:
+            content = generate_content_ai(
+                base_url,
+                api_key,
+                model,
+                role,
+                theme,
+                options.month,
+                options.business_type,
+                options.timeout,
+                reference_text,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"[报告内容] AI 生成失败: {exc}")
+            return 1
+        print("[报告内容] AI 生成完成")
 
     if not content:
         print("[报告内容] 生成结果为空，终止")
@@ -734,8 +697,8 @@ def main() -> int:
         end_date=args.end_date,
         images=list(args.image),
         api_key=args.api_key,
+        base_url=args.base_url,
         model=args.model,
-        generator=args.generator,
         content_file=args.content_file,
         dry_run=args.dry_run,
         timeout=args.timeout,

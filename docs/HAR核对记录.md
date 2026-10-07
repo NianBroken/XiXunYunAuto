@@ -76,9 +76,8 @@
    - multipart 字段：`addFile`（文件）、`input_name=addFile`、`business=report`
    - 响应：`data.uri`
 2. **生成内容**：
-   - Gemini：`POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}`
-   - 提示词结构：角色 + 第 N 月 + “替换 content 返回” + 三段式 JSON 骨架
-   - 无 Key 时使用内置离线模板
+   - OpenAI 兼容接口：`POST {base_url}/chat/completions`（Bearer Token 鉴权，可对接任意中转/自建服务）
+   - 配置：`report.base_url` / `report.api_key` / `report.model`
 3. **提交报告**：`POST https://api.xixunyun.com/Reports/StudentOperator?token={token}`
    - 表单：`business_type`（month/week）、`start_date`、`end_date`、`content`、`attachment`
 

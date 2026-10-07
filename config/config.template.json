@@ -252,16 +252,21 @@
     }
   },
   "report": {
-    "_comment": "这个区块保存 AI 实习报告的默认参数。日报/周报/月报的主题可以分别单独设置；时间表中的报告任务也可以再单独覆盖。",
+    "_comment": "这个区块保存 AI 实习报告的默认参数（OpenAI 兼容接口）。日报/周报/月报的主题可以分别单独设置；时间表中的报告任务也可以再单独覆盖。",
+    "base_url": {
+      "_comment": "base_url 的 value 表示 OpenAI 兼容接口地址，例如 https://api.openai.com/v1，也可以是中转/自建服务地址。env_name 表示对应的环境变量名。",
+      "value": "https://api.openai.com/v1",
+      "env_name": "OPENAI_BASE_URL"
+    },
     "api_key": {
-      "_comment": "api_key 的 value 表示 Gemini API Key。留空时读取环境变量 GEMINI_API_KEY；仍为空则使用内置离线模板生成。env_name 表示对应的环境变量名。",
-      "value": "AIzaSyExampleReplaceWithYourKey",
-      "env_name": "GEMINI_API_KEY"
+      "_comment": "api_key 的 value 表示接口密钥（Bearer Token）。留空时读取环境变量 OPENAI_API_KEY。env_name 表示对应的环境变量名。",
+      "value": "sk-ExampleReplaceWithYourKey",
+      "env_name": "OPENAI_API_KEY"
     },
     "model": {
-      "_comment": "model 的 value 表示 Gemini 模型名。env_name 表示对应的环境变量名。",
-      "value": "gemini-1.5-flash",
-      "env_name": "GEMINI_MODEL"
+      "_comment": "model 的 value 表示模型名称，例如 gpt-4o-mini、deepseek-chat、claude-sonnet（视你的接口支持）。env_name 表示对应的环境变量名。",
+      "value": "gpt-4o-mini",
+      "env_name": "OPENAI_MODEL"
     },
     "role": {
       "_comment": "role 的 value 表示默认实习岗位角色，例如 Java 后端开发实习生。时间表任务未指定角色时使用。env_name 表示对应的环境变量名。",
@@ -282,11 +287,6 @@
       "_comment": "theme_month 的 value 表示月报单独设置的生成主题，例如本月阶段性成果总结。env_name 表示对应的环境变量名。",
       "value": "",
       "env_name": "XIXUNYUN_REPORT_THEME_MONTH"
-    },
-    "generator": {
-      "_comment": "generator 的 value 表示默认生成方式：auto（有 Key 用 Gemini）/ gemini / template（离线模板）。env_name 表示对应的环境变量名。",
-      "value": "auto",
-      "env_name": "XIXUNYUN_REPORT_GENERATOR"
     }
   },
   "schedule": {
@@ -329,7 +329,6 @@
         "theme": "",
         "month": 1,
         "image": "",
-        "generator": "auto",
         "content_file": "",
         "dry_run": false,
         "reference_history": false
@@ -347,7 +346,6 @@
         "theme": "",
         "month": 1,
         "image": "",
-        "generator": "auto",
         "content_file": "",
         "dry_run": false,
         "reference_history": true
@@ -365,7 +363,6 @@
         "theme": "",
         "month": 1,
         "image": "",
-        "generator": "auto",
         "content_file": "",
         "dry_run": false,
         "reference_history": true

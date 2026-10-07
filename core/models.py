@@ -124,9 +124,7 @@ class ScheduleTaskConfig:
     month: int
     # image 表示报告附带的图片路径（可留空）。
     image: str
-    # generator 表示报告内容生成方式：auto / gemini / template。
-    generator: str
-    # content_file 表示直接读取报告内容的文件路径（可留空）。
+    # content_file 表示直接读取报告内容的文件路径（可留空，留空时由 AI 生成）。
     content_file: str
     # dry_run 表示只生成不提交。
     dry_run: bool
@@ -149,9 +147,11 @@ class ScheduleConfig:
 @dataclass(slots=True)
 class ReportConfig:
     # 这个对象保存 AI 实习报告的默认参数，时间表任务会在此基础上做覆盖。
-    # api_key 表示 Gemini API Key，留空时使用离线模板生成。
+    # base_url 表示 OpenAI 兼容接口地址，例如 https://api.openai.com/v1。
+    base_url: str
+    # api_key 表示接口密钥（Bearer Token）。
     api_key: str
-    # model 表示 Gemini 模型名。
+    # model 表示调用的大模型名称，例如 gpt-4o-mini / deepseek-chat。
     model: str
     # role 表示默认实习岗位角色。
     role: str
@@ -161,8 +161,6 @@ class ReportConfig:
     theme_day: str
     theme_week: str
     theme_month: str
-    # generator 表示默认生成方式：auto / gemini / template。
-    generator: str
 
 
 @dataclass(slots=True)

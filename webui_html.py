@@ -359,17 +359,13 @@ INDEX_HTML = r"""<!doctype html>
       <label class="field"><span class="t">推送地址</span><input type="text" id="ntf_push_url"></label>
       <label class="field"><span class="t">Bark device_key</span><input type="text" id="ntf_device_key"></label>
       <label class="field"><span class="t">通知分组</span><input type="text" id="ntf_group"></label>
-      <label class="field"><span class="t">Gemini API Key <em>留空用离线模板</em></span><input type="password" id="rep_api_key"></label>
-      <label class="field"><span class="t">Gemini 模型</span><input type="text" id="rep_model"></label>
+      <label class="field"><span class="t">AI 接口地址 <em>OpenAI 兼容</em></span><input type="text" id="rep_base_url" placeholder="https://api.openai.com/v1"></label>
+      <label class="field"><span class="t">AI 接口 Key</span><input type="password" id="rep_api_key" placeholder="sk-..."></label>
+      <label class="field"><span class="t">模型名称</span><input type="text" id="rep_model" placeholder="gpt-4o-mini / deepseek-chat …"></label>
       <label class="field"><span class="t">默认岗位角色</span><input type="text" id="rep_role"></label>
       <label class="field"><span class="t">日报主题</span><input type="text" id="rep_theme_day" placeholder="日报单独设置的主题"></label>
       <label class="field"><span class="t">周报主题</span><input type="text" id="rep_theme_week" placeholder="周报单独设置的主题"></label>
       <label class="field"><span class="t">月报主题</span><input type="text" id="rep_theme_month" placeholder="月报单独设置的主题"></label>
-      <label class="field"><span class="t">生成方式</span><select id="rep_generator">
-        <option value="auto">auto（有 Key 用 AI）</option>
-        <option value="gemini">gemini</option>
-        <option value="template">template（离线模板）</option>
-      </select></label>
     </div>
   </section>
 
@@ -493,12 +489,7 @@ INDEX_HTML = r"""<!doctype html>
         <label class="field"><span class="t">岗位角色</span><input type="text" class="t-role" placeholder="留空用全局默认"></label>
         <label class="field"><span class="t">第几个月</span><input type="number" class="t-month" min="1" value="1"></label>
         <label class="field"><span class="t">图片附件路径 <em>可留空</em></span><input type="text" class="t-image"></label>
-        <label class="field"><span class="t">生成方式</span><select class="t-generator">
-          <option value="auto">auto</option>
-          <option value="gemini">gemini</option>
-          <option value="template">template</option>
-        </select></label>
-        <label class="field"><span class="t">内容文件 <em>可留空</em></span><input type="text" class="t-content-file"></label>
+        <label class="field"><span class="t">内容文件 <em>可留空，填写后跳过 AI</em></span><input type="text" class="t-content-file"></label>
         <div class="field-inline"><span>只生成不提交</span><label class="switch"><input type="checkbox" class="t-dryrun"><i></i></label></div>
         <div class="field-inline" style="grid-column:1/-1"><span>参考历史报告（日报←前几日日报 / 周报←本周日报 / 月报←本月日+周报）</span><label class="switch"><input type="checkbox" class="t-reference"><i></i></label></div>
       </div>
@@ -692,6 +683,7 @@ function applyConfigToForm(cfg){
     ntf_push_url: cfg.notification.push_url, ntf_device_key: cfg.notification.device_key,
     ntf_group: cfg.notification.group,
     rep_api_key: cfg.report.api_key, rep_model: cfg.report.model,
+    rep_base_url: cfg.report.base_url,
     rep_role: cfg.report.role, rep_theme_day: cfg.report.theme_day,
     rep_theme_week: cfg.report.theme_week, rep_theme_month: cfg.report.theme_month,
     api_app_version: cfg.api.app_version, api_platform: cfg.api.platform,
@@ -704,7 +696,6 @@ function applyConfigToForm(cfg){
   }
   $('ntf_enabled').checked = !!cfg.notification.enabled;
   $('ntf_force_push').checked = !!cfg.notification.force_push;
-  $('rep_generator').value = cfg.report.generator || 'auto';
   $('sch_enabled').checked = !!cfg.schedule.enabled;
   $('sch_catchup').value = cfg.schedule.catch_up_minutes ?? 30;
 
@@ -751,7 +742,6 @@ function buildTaskCard(task){
   q('.t-role').value = task.role || '';
   q('.t-month').value = task.month || 1;
   q('.t-image').value = task.image || '';
-  q('.t-generator').value = task.generator || 'auto';
   q('.t-content-file').value = task.content_file || '';
   q('.t-dryrun').checked = !!task.dry_run;
   q('.t-reference').checked = !!task.reference_history;
@@ -796,7 +786,6 @@ function collectTasks(){
       theme: q('.t-theme').value.trim(),
       month: parseInt(q('.t-month').value || '1', 10),
       image: q('.t-image').value.trim(),
-      generator: q('.t-generator').value,
       content_file: q('.t-content-file').value.trim(),
       dry_run: q('.t-dryrun').checked,
       reference_history: q('.t-reference').checked,
@@ -834,11 +823,11 @@ function collectConfig(){
       group: $('ntf_group').value,
     },
     report: {
+      base_url: $('rep_base_url').value,
       api_key: $('rep_api_key').value, model: $('rep_model').value,
       role: $('rep_role').value,
       theme_day: $('rep_theme_day').value, theme_week: $('rep_theme_week').value,
       theme_month: $('rep_theme_month').value,
-      generator: $('rep_generator').value,
     },
     schedule: {
       enabled: $('sch_enabled').checked,

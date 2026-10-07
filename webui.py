@@ -186,6 +186,7 @@ def read_editable_config(config_path: str) -> dict:
         "report": {
             key: _spec_value(report.get(key))
             for key in (
+                "base_url",
                 "api_key",
                 "model",
                 "role",
@@ -193,7 +194,6 @@ def read_editable_config(config_path: str) -> dict:
                 "theme_day",
                 "theme_week",
                 "theme_month",
-                "generator",
             )
         },
         "schedule": {
@@ -275,6 +275,7 @@ def save_editable_config(config_path: str, payload: dict) -> None:
     if report_payload:
         report = raw.setdefault("report", {})
         for key in (
+            "base_url",
             "api_key",
             "model",
             "role",
@@ -282,7 +283,6 @@ def save_editable_config(config_path: str, payload: dict) -> None:
             "theme_day",
             "theme_week",
             "theme_month",
-            "generator",
         ):
             if key in report_payload:
                 _set_spec_value(report, key, str(report_payload.get(key, "")).strip())

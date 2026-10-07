@@ -44,9 +44,9 @@ DEFAULT_DEVICE_MODEL = "iPhone"
 DEFAULT_TLS_IMPERSONATE = "safari_ios"
 # 时间表与报告默认值。
 DEFAULT_CATCH_UP_MINUTES = 30
-DEFAULT_REPORT_MODEL = "gemini-1.5-flash"
+DEFAULT_REPORT_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_REPORT_MODEL = "gpt-4o-mini"
 DEFAULT_REPORT_ROLE = "实习生"
-DEFAULT_REPORT_GENERATOR = "auto"
 # 这两个默认环境变量名分别对应整包 Secret JSON 和 GitHub Actions 手动输入的强制推送开关。
 DEFAULT_SECRET_OVERRIDES_ENV_NAME = "XIXUNYUN_SECRET_OVERRIDES_JSON"
 DEFAULT_FORCE_PUSH_ENV_NAME = "XIXUNYUN_FORCE_PUSH"
@@ -349,8 +349,16 @@ def load_config(
 
     # schedule 区块保存每日任务时间表，全部为普通 JSON 结构，不参与 Secret/环境变量补值。
     schedule = _parse_schedule_config(schedule_section)
-    # report 区块保存 AI 实习报告默认参数，支持字段级环境变量（如 GEMINI_API_KEY）。
+    # report 区块保存 AI 实习报告默认参数，使用 OpenAI 兼容接口。
     report = ReportConfig(
+        base_url=_resolve_value_with_default(
+            report_section,
+            secret_overrides,
+            ["report", "base_url"],
+            is_github_actions,
+            source_map,
+            DEFAULT_REPORT_BASE_URL,
+        ),
         api_key=_resolve_value(
             report_section,
             secret_overrides,
@@ -401,14 +409,6 @@ def load_config(
             ["report", "theme_month"],
             is_github_actions,
             source_map,
-        ),
-        generator=_resolve_value_with_default(
-            report_section,
-            secret_overrides,
-            ["report", "generator"],
-            is_github_actions,
-            source_map,
-            DEFAULT_REPORT_GENERATOR,
         ),
     )
 
@@ -841,7 +841,6 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
         theme=str(raw_task.get("theme", "")).strip(),
         month=month,
         image=str(raw_task.get("image", "")).strip(),
-        generator=str(raw_task.get("generator", "auto")).strip() or "auto",
         content_file=str(raw_task.get("content_file", "")).strip(),
         dry_run=dry_run_value,
         reference_history=reference_value,
