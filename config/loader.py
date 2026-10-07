@@ -194,6 +194,23 @@ def load_config(
 
     # account 区块按字段级规则解析，支持 JSON、整包 Secret JSON 和字段级环境变量补值。
     # 这里返回的每个字段都已经是最终生效的字符串值，业务层不再关心来源细节。
+    # 经纬度随机偏移开关单独解析：留空默认关闭，填写必须是 true/false。
+    coordinate_jitter_text = _resolve_value(
+        account_section,
+        secret_overrides,
+        ["account", "coordinate_jitter"],
+        is_github_actions,
+        source_map,
+    )
+    coordinate_jitter = False
+    if coordinate_jitter_text:
+        parsed_jitter = _parse_bool_value(coordinate_jitter_text)
+        if parsed_jitter is None:
+            raise ConfigError("account.coordinate_jitter 必须是 true 或 false")
+        coordinate_jitter = parsed_jitter
+    else:
+        source_map["account.coordinate_jitter"] = "default"
+
     account = AccountConfig(
         school_name=_resolve_value(
             account_section,
@@ -251,6 +268,7 @@ def load_config(
             is_github_actions,
             source_map,
         ),
+        coordinate_jitter=coordinate_jitter,
     )
     sign_target_type = _resolve_value(
         sign_section,

@@ -157,6 +157,11 @@ def read_editable_config(config_path: str) -> dict:
                 "longitude",
                 "latitude",
             )
+        }
+        | {
+            "coordinate_jitter": _spec_bool(
+                _spec_value(account.get("coordinate_jitter"))
+            )
         },
         "sign": {
             "target_type": _spec_value(sign.get("target_type")),
@@ -222,6 +227,11 @@ def save_editable_config(config_path: str, payload: dict) -> None:
     ):
         if key in payload.get("account", {}):
             _set_spec_value(account, key, str(payload["account"].get(key, "")).strip())
+    if "coordinate_jitter" in payload.get("account", {}):
+        # 开关类字段写成真正的布尔值，保持 JSON 结构清晰。
+        _set_spec_value(
+            account, "coordinate_jitter", bool(payload["account"]["coordinate_jitter"])
+        )
 
     sign = raw.setdefault("sign", {})
     for key in ("target_type", "remark"):

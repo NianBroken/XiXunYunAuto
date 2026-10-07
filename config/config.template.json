@@ -71,6 +71,11 @@
       "_comment": "latitude 的 value 表示明文纬度。留空时程序会尝试从签到查询接口返回的 mid_sign_latitude 中补足。env_name 表示对应的环境变量名。",
       "value": "12.123456",
       "env_name": "XIXUNYUN_LATITUDE"
+    },
+    "coordinate_jitter": {
+      "_comment": "coordinate_jitter 的 value 表示是否在发起签到前对经纬度做随机微小偏移（约 ±3 米），true 开启 / false 关闭。env_name 表示对应的环境变量名。",
+      "value": false,
+      "env_name": "XIXUNYUN_COORD_JITTER"
     }
   },
   "sign": {

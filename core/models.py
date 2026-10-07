@@ -60,6 +60,8 @@ class AccountConfig:
     longitude: str
     # latitude 表示签到提交时使用的纬度明文。
     latitude: str
+    # coordinate_jitter 表示是否在发起签到前对经纬度做随机微小偏移（约 ±3 米）。
+    coordinate_jitter: bool
 
 
 @dataclass(slots=True)

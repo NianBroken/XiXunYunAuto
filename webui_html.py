@@ -340,6 +340,7 @@ INDEX_HTML = r"""<!doctype html>
       <label class="field"><span class="t">地点名称</span><input type="text" id="acc_address_name"></label>
       <label class="field"><span class="t">经度</span><input type="text" id="acc_longitude"></label>
       <label class="field"><span class="t">纬度</span><input type="text" id="acc_latitude"></label>
+      <div class="field-inline"><span>经纬度随机微小偏移（±约3米）</span><label class="switch"><input type="checkbox" id="acc_coord_jitter"><i></i></label></div>
       <label class="field"><span class="t">默认签到类型 <em>用于手动运行 python main.py</em></span><select id="sign_target_type"></select></label>
       <div class="school-meta" id="schoolPickHint" style="grid-column:1/-1"></div>
     </div>
@@ -696,6 +697,7 @@ function applyConfigToForm(cfg){
   }
   $('ntf_enabled').checked = !!cfg.notification.enabled;
   $('ntf_force_push').checked = !!cfg.notification.force_push;
+  $('acc_coord_jitter').checked = !!cfg.account.coordinate_jitter;
   $('sch_enabled').checked = !!cfg.schedule.enabled;
   $('sch_catchup').value = cfg.schedule.catch_up_minutes ?? 30;
 
@@ -803,6 +805,7 @@ function collectConfig(){
       password: $('acc_password').value, address: $('acc_address').value,
       address_name: $('acc_address_name').value, longitude: $('acc_longitude').value,
       latitude: $('acc_latitude').value,
+      coordinate_jitter: $('acc_coord_jitter').checked,
     },
     sign: {
       target_type: signSelect.value.trim(),

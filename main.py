@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import time
 import traceback
 from datetime import datetime, timezone
@@ -56,6 +57,23 @@ from support.time_utils import (
 
 # 配置文件路径允许通过环境变量覆盖，未提供时统一回退到仓库内默认配置文件。
 CONFIG_PATH = os.getenv("XIXUNYUN_CONFIG_PATH", "config/config.json")
+
+# 经纬度随机微小偏移的最大幅度（单位：度）。
+# 0.00003° 在纬度方向约 ±3.3 米、经度方向约 ±2.7 米（北纬 35° 附近），属于"微小"级别。
+COORDINATE_JITTER_MAX_DEGREES = 0.00003
+
+
+def jitter_coordinate(value: str) -> str:
+    # 在原始坐标基础上叠加一个微小随机偏移，让每次签到的坐标略有不同。
+    # 无法解析为数字时原样返回，不影响后续流程。
+    try:
+        base = float(value)
+    except (TypeError, ValueError):
+        return value
+    offset = random.uniform(
+        -COORDINATE_JITTER_MAX_DEGREES, COORDINATE_JITTER_MAX_DEGREES
+    )
+    return f"{base + offset:.6f}"
 
 
 def main(config_overrides: dict[str, str] | None = None) -> int:
@@ -201,6 +219,11 @@ def main(config_overrides: dict[str, str] | None = None) -> int:
             config.sign.target_type,
         )
         apply_sign_payload_snapshot(sign_payload, snapshot)
+        if config.account.coordinate_jitter:
+            logger.info(
+                "发起签到前的数据准备",
+                f"经纬度已启用随机微小偏移（幅度 ±{COORDINATE_JITTER_MAX_DEGREES}°，约 ±3 米）",
+            )
         wait_before_sign(config, logger)
 
         # 发起签到后会先根据接口结果更新快照，最终状态仍要等待再次查询确认。
@@ -409,6 +432,7 @@ def build_config_source_lines(
         "account.address_name",
         "account.longitude",
         "account.latitude",
+        "account.coordinate_jitter",
         "sign.target_type",
         "sign.remark",
         "api.app_version",
@@ -469,6 +493,7 @@ def describe_source_key(source_key: str) -> str:
         "account.address_name": "地址名称",
         "account.longitude": "经度",
         "account.latitude": "纬度",
+        "account.coordinate_jitter": "经纬度随机偏移",
         "sign.target_type": "目标签到类型",
         "sign.remark": "签到类型值(remark)",
         "api.app_version": "接口版本号",
@@ -1138,6 +1163,11 @@ def prepare_sign_payload(
             f"签到类型缺失，无法确定 {target_sign_type} 对应的 remark",
             final_status="failure",
         )
+
+    # 可选的经纬度随机微小偏移：开启后每次签到坐标略有不同（幅度约 ±3 米）。
+    if account.coordinate_jitter:
+        longitude_value = jitter_coordinate(longitude_value)
+        latitude_value = jitter_coordinate(latitude_value)
 
     # 参考 HAR：签到请求还需要 province、city、origin_latitude、origin_longitude 四个字段。
     # 省市从最终地址中解析，原点坐标使用签到坐标的 6 位小数明文。
