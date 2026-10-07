@@ -1,13 +1,15 @@
-# AI 实习报告（周报/月报）生成与提交工具（本地运行版）。
+# AI 实习报告（日报/周报/月报）生成与提交工具（本地运行版）。
 # 流程参考 Turris-Babel/xixunyunsign 项目的 experimental（自动报告）命令，用 Python 重写：
 #   1. 登录习讯云获取 token（也可通过 --token 直接复用已有 token）；
 #   2. 上传报告图片附件到 /file/form（multipart 表单：addFile + input_name=addFile + business=report）；
 #   3. 生成报告内容：优先调用 Gemini API，未提供 Key 时使用内置离线模板；
 #   4. 提交报告到 /Reports/StudentOperator（business_type / start_date / end_date / content / attachment）。
 #
+# 本文件同时被 scheduler.py（定时任务）直接调用：run_report_pipeline() 是可复用的执行入口。
+#
 # 常用示例：
 #   python ai_report.py --role "Java 后端开发实习生" --month 2 --start-date 2026/09/01 --end-date 2026/09/30 --image ./report.jpg --api-key $env:GEMINI_API_KEY
-#   python ai_report.py --role "前端开发实习生" --business-type week --start-date 2026/09/22 --end-date 2026/09/28 --dry-run
+#   python ai_report.py --business-type week --theme "物流系统后端开发" --dry-run
 from __future__ import annotations
 
 import argparse
@@ -19,6 +21,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -52,6 +55,10 @@ REPORT_SECTIONS = [
     },
 ]
 
+# 不同报告周期对应的中文名称与描述文本。
+REPORT_NAME = {"day": "日报", "week": "周报", "month": "月报"}
+PERIOD_TEXT = {"day": "今日", "week": "本周", "month": "本月"}
+
 # 参考项目中网页端接口使用的浏览器风格请求头。
 WEB_HEADERS = {
     "User-Agent": (
@@ -65,34 +72,58 @@ WEB_HEADERS = {
 }
 
 
+@dataclass(slots=True)
+class ReportOptions:
+    # 这个对象描述一次报告生成与提交的全部参数，命令行与调度器共用。
+    role: str = ""
+    theme: str = ""
+    month: int = 1
+    business_type: str = "month"
+    start_date: str = ""
+    end_date: str = ""
+    images: list[str] = field(default_factory=list)
+    api_key: str = ""
+    model: str = ""
+    generator: str = ""
+    content_file: str = ""
+    dry_run: bool = False
+    timeout: int = 60
+    token: str = ""
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="习讯云 AI 实习报告（周报/月报）生成与提交工具（本地运行版）",
+        description="习讯云 AI 实习报告（日报/周报/月报）生成与提交工具（本地运行版）",
     )
     parser.add_argument(
         "--config",
         default=os.getenv("XIXUNYUN_CONFIG_PATH", "config/config.json"),
-        help="配置文件路径，默认 config/config.json（用于登录获取 token）",
+        help="配置文件路径，默认 config/config.json（用于登录与读取 report 默认值）",
     )
     parser.add_argument("--token", default="", help="直接指定已登录的 token，跳过登录流程")
-    parser.add_argument("--role", default="实习生", help="实习岗位角色，例如：Java 后端开发实习生")
+    parser.add_argument("--role", default="", help="实习岗位角色（默认读取配置 report.role）")
+    parser.add_argument(
+        "--theme",
+        default="",
+        help="生成主题，例如：物流管理系统后端开发（默认读取配置 report.theme）",
+    )
     parser.add_argument(
         "--month", type=int, default=1, help="这是第几个月（用于生成内容时对月份的描述）"
     )
     parser.add_argument(
         "--business-type",
         default="month",
-        help="报告类型，默认 month（月报）。按学校要求可尝试 week（周报）等取值",
+        help="报告类型：day 日报 / week 周报 / month 月报（默认 month）",
     )
     parser.add_argument(
         "--start-date",
         default="",
-        help="开始日期，格式 2026/09/01（缺省时按月/周自动推算）",
+        help="开始日期，格式 2026/09/01（缺省时按报告类型自动推算）",
     )
     parser.add_argument(
         "--end-date",
         default="",
-        help="结束日期，格式 2026/09/30（缺省时按月/周自动推算）",
+        help="结束日期，格式 2026/09/30（缺省时按报告类型自动推算）",
     )
     parser.add_argument(
         "--image",
@@ -102,18 +133,18 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--api-key",
-        default=os.getenv("GEMINI_API_KEY", ""),
-        help="Gemini API Key；留空时使用内置离线模板生成内容",
+        default="",
+        help="Gemini API Key；留空时读取配置 report.api_key / 环境变量 GEMINI_API_KEY，仍为空则使用离线模板",
     )
     parser.add_argument(
         "--model",
-        default=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
-        help="Gemini 模型名，默认 gemini-1.5-flash",
+        default="",
+        help="Gemini 模型名（默认读取配置 report.model，再默认 gemini-1.5-flash）",
     )
     parser.add_argument(
         "--generator",
-        choices=["auto", "gemini", "template"],
-        default="auto",
+        choices=["", "auto", "gemini", "template"],
+        default="",
         help="内容生成方式：auto（有 Key 用 Gemini，否则模板）/ gemini / template",
     )
     parser.add_argument(
@@ -122,9 +153,7 @@ def parse_args() -> argparse.Namespace:
         help="直接读取报告内容文件（JSON 数组，可包含原文的 title/content/require/sort 结构）",
     )
     parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="只执行上传与内容生成，打印提交载荷但不真正提交报告",
+        "--dry-run", action="store_true", help="只执行上传与内容生成，打印提交载荷但不真正提交报告"
     )
     parser.add_argument("--timeout", type=int, default=60, help="单次请求超时秒数，默认 60")
     return parser.parse_args()
@@ -188,7 +217,7 @@ def upload_image(token: str, path: Path, timeout: int) -> str:
     body, content_type = encode_multipart(
         fields={"input_name": "addFile", "business": "report"},
         file_field="addFile",
-        filename=f"img_{int(date.today().strftime('%Y%m%d'))}_{secrets.token_hex(4)}{path.suffix or '.jpg'}",
+        filename=f"img_{date.today().strftime('%Y%m%d')}_{secrets.token_hex(4)}{path.suffix or '.jpg'}",
         file_bytes=file_bytes,
         file_content_type=guess_content_type(path),
     )
@@ -213,15 +242,18 @@ def upload_image(token: str, path: Path, timeout: int) -> str:
     return uri
 
 
-def generate_content_template(role: str, month: int, business_type: str) -> str:
+def generate_content_template(
+    role: str, theme: str, month: int, business_type: str
+) -> str:
     # 离线模板：不依赖 AI 服务也能生成一份结构完整的报告草稿。
-    period_text = "本周" if business_type == "week" else "本月"
+    period_text = PERIOD_TEXT.get(business_type, "本月")
+    theme_text = theme.strip() or f"{role}岗位的日常工作"
     sections = [
         {
             "title": REPORT_SECTIONS[0]["title"],
             "content": (
-                f"{period_text}为实习第 {month} 个月，我作为{role}，"
-                f"主要完成了岗位安排的学习任务与日常开发辅助工作："
+                f"{period_text}为实习第 {month} 个月，我作为{role}，围绕{theme_text}"
+                f"完成了岗位安排的学习任务与开发辅助工作："
                 f"参与需求讨论、按计划完成分配的模块开发与联调、"
                 f"整理测试记录并配合修复缺陷，按时完成{period_text}的实习任务。"
             ),
@@ -231,7 +263,8 @@ def generate_content_template(role: str, month: int, business_type: str) -> str:
         {
             "title": REPORT_SECTIONS[1]["title"],
             "content": (
-                f"通过{period_text}的实践，我进一步熟悉了{role}岗位的协作流程与工具链，"
+                f"通过{period_text}围绕{theme_text}的实践，"
+                f"我进一步熟悉了{role}岗位的协作流程与工具链，"
                 f"提升了代码规范意识、问题定位能力和文档整理能力，"
                 f"能够独立完成常规任务并在组内评审中吸收改进建议。"
             ),
@@ -253,12 +286,25 @@ def generate_content_template(role: str, month: int, business_type: str) -> str:
 
 
 def generate_content_gemini(
-    api_key: str, model: str, role: str, month: int, timeout: int
+    api_key: str,
+    model: str,
+    role: str,
+    theme: str,
+    month: int,
+    business_type: str,
+    timeout: int,
 ) -> str:
     # 调用 Gemini 生成报告内容，提示词结构对齐参考项目的 experimental 命令。
+    report_name = REPORT_NAME.get(business_type, "月报")
+    if business_type == "month":
+        intro = f"我是{role}。现在要求我回答作为第{month}个月实习{report_name}的回复。"
+    else:
+        intro = f"我是{role}。现在要求我回答作为{PERIOD_TEXT.get(business_type, '本月')}实习{report_name}的回复。"
+    if theme.strip():
+        intro += f"我实习负责的主题是：{theme.strip()}。"
     prompt = (
-        f"我是{role}。现在要求我回答作为第{month}个月的实习报告月报的回复。"
-        "以替换content里的内容返回给我，以api的形式返回给我，"
+        intro
+        + "以替换content里的内容返回给我，以api的形式返回给我，"
         "不要回复其他的任何信息，不要```json和\\n"
     )
     skeleton = json.dumps(REPORT_SECTIONS, ensure_ascii=False)
@@ -292,7 +338,7 @@ def generate_content_gemini(
 def resolve_date_range(
     business_type: str, start_date: str, end_date: str
 ) -> tuple[str, str]:
-    # 参考项目使用 20xx/xx/xx 格式；未提供日期时按月（或最近 7 天）自动推算。
+    # 参考项目使用 20xx/xx/xx 格式；未提供日期时按报告类型自动推算。
     def normalize(value: str) -> str:
         return value.strip().replace("-", "/").replace(".", "/")
 
@@ -300,7 +346,10 @@ def resolve_date_range(
         return normalize(start_date), normalize(end_date)
 
     today = date.today()
-    if business_type == "week":
+    if business_type == "day":
+        start = today
+        end = today
+    elif business_type == "week":
         start = today - timedelta(days=today.weekday())
         end = start + timedelta(days=6)
     else:
@@ -313,9 +362,7 @@ def resolve_date_range(
     )
 
 
-def submit_report(
-    token: str, data: dict[str, str], timeout: int
-) -> tuple[int, str]:
+def submit_report(token: str, data: dict[str, str], timeout: int) -> tuple[int, str]:
     # 提交报告：表单编码与参考项目完全一致。
     body = urllib.parse.urlencode(data).encode("utf-8")
     headers = {
@@ -328,7 +375,7 @@ def submit_report(
     )
 
 
-def login_and_get_token(config_path: str, timeout: int) -> str:
+def login_with_config(config, timeout: int) -> str:  # type: ignore[no-untyped-def]
     # 复用主程序的登录链路获取 token（与正式签到完全同源，避免重复维护两套登录逻辑）。
     import main as app
     from api.client import ApiClient
@@ -337,8 +384,6 @@ def login_and_get_token(config_path: str, timeout: int) -> str:
     from support.logging_utils import RunLogger
     from support.response_recorder import ResponseRecorder
 
-    environment = app.build_environment()
-    config = app.load_config(config_path, environment.is_github_actions)
     logger = RunLogger(config.runtime.timezone_name, config.runtime.time_format)
     recorder = ResponseRecorder(
         timezone_name=config.runtime.timezone_name,
@@ -383,25 +428,42 @@ def login_and_get_token(config_path: str, timeout: int) -> str:
         client.close()
 
 
-def main() -> int:
-    # Windows 控制台默认 GBK 编码时，保证中文和 JSON 内容可以正常打印。
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    args = parse_args()
+def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
+    # 报告生成与提交的完整执行入口：命令行与调度器共用同一份实现。
+    import main as app
 
-    if args.content_file:
-        content = Path(args.content_file).read_text(encoding="utf-8").strip()
+    # 1) 加载配置并合并默认参数（命令行/任务参数优先，其次配置 report 区块）。
+    try:
+        environment = app.build_environment()
+        config = app.load_config(config_path, environment.is_github_actions)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[报告] 配置加载失败: {exc}")
+        return 1
+
+    role = options.role.strip() or config.report.role
+    theme = options.theme.strip() or config.report.theme
+    api_key = (
+        options.api_key.strip()
+        or config.report.api_key.strip()
+        or os.getenv("GEMINI_API_KEY", "").strip()
+    )
+    model = options.model.strip() or config.report.model
+    generator = (options.generator or config.report.generator or "auto").strip()
+
+    # 2) 生成内容。
+    if options.content_file:
+        content = Path(options.content_file).read_text(encoding="utf-8").strip()
         print(f"[报告内容] 已从文件读取，共 {len(content)} 字符")
-    elif args.generator == "template" or (args.generator == "auto" and not args.api_key):
-        content = generate_content_template(args.role, args.month, args.business_type)
+    elif generator == "template" or (generator == "auto" and not api_key):
+        content = generate_content_template(role, theme, options.month, options.business_type)
         print("[报告内容] 使用内置离线模板生成")
     else:
-        if not args.api_key:
+        if not api_key:
             print("[报告内容] 未提供 Gemini API Key，且强制使用 gemini 生成模式")
             return 1
-        print(f"[报告内容] 调用 Gemini 生成（模型 {args.model}）……")
+        print(f"[报告内容] 调用 Gemini 生成（模型 {model}）……")
         content = generate_content_gemini(
-            args.api_key, args.model, args.role, args.month, args.timeout
+            api_key, model, role, theme, options.month, options.business_type, options.timeout
         )
         print("[报告内容] Gemini 生成完成")
 
@@ -409,52 +471,57 @@ def main() -> int:
         print("[报告内容] 生成结果为空，终止")
         return 1
 
-    token = args.token.strip()
+    # 3) 获取 token。
+    token = options.token.strip()
     if not token:
         print("[登录] 正在登录习讯云获取 token……")
         try:
-            token = login_and_get_token(args.config, args.timeout)
+            token = login_with_config(config, options.timeout)
         except Exception as exc:  # noqa: BLE001
             print(f"[登录] 失败: {exc}")
             return 1
         print("[登录] 成功")
     else:
-        print("[登录] 已使用命令行提供的 token")
+        print("[登录] 已使用提供的 token")
 
-    # 上传附件（可选，多张图片的 uri 用逗号拼接）。
+    # 4) 上传附件（可选，多张图片的 uri 用逗号拼接）。
     attachment_uris: list[str] = []
-    for image_path in args.image:
+    for image_path in options.images:
         path = Path(image_path)
         if not path.exists():
             print(f"[上传附件] 文件不存在: {path}")
             return 1
-        uri = upload_image(token, path, args.timeout)
+        uri = upload_image(token, path, options.timeout)
         if not uri:
             return 1
         attachment_uris.append(uri)
         print(f"[上传附件] uri = {uri}")
 
+    # 5) 提交报告。
     start_date, end_date = resolve_date_range(
-        args.business_type, args.start_date, args.end_date
+        options.business_type, options.start_date, options.end_date
     )
     submit_data = {
-        "business_type": args.business_type,
+        "business_type": options.business_type,
         "start_date": start_date,
         "end_date": end_date,
         "content": content,
         "attachment": ",".join(attachment_uris),
     }
     print("—" * 60)
-    print(f"报告类型: {args.business_type} | 起止日期: {start_date} ~ {end_date}")
+    print(
+        f"报告类型: {options.business_type} | 起止日期: {start_date} ~ {end_date}"
+        f" | 岗位: {role} | 主题: {theme or '未指定'}"
+    )
     print(f"附件数量: {len(attachment_uris)}")
     print(f"正文预览: {content[:200]}{'……' if len(content) > 200 else ''}")
 
-    if args.dry_run:
-        print("[提交] --dry-run 已启用，打印提交载荷后结束（未真正提交）")
+    if options.dry_run:
+        print("[提交] dry-run 已启用，打印提交载荷后结束（未真正提交）")
         print(json.dumps(submit_data, ensure_ascii=False)[:2000])
         return 0
 
-    status, text = submit_report(token, submit_data, args.timeout)
+    status, text = submit_report(token, submit_data, options.timeout)
     print(f"[提交] HTTP {status}")
     print(f"[提交] 响应: {text[:500]}")
     try:
@@ -466,6 +533,30 @@ def main() -> int:
         return 0
     print("[提交] 报告提交失败，请根据响应信息检查参数或稍后重试")
     return 1
+
+
+def main() -> int:
+    # Windows 控制台默认 GBK 编码时，保证中文和 JSON 内容可以正常打印。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    args = parse_args()
+    options = ReportOptions(
+        role=args.role,
+        theme=args.theme,
+        month=args.month,
+        business_type=args.business_type,
+        start_date=args.start_date,
+        end_date=args.end_date,
+        images=list(args.image),
+        api_key=args.api_key,
+        model=args.model,
+        generator=args.generator,
+        content_file=args.content_file,
+        dry_run=args.dry_run,
+        timeout=args.timeout,
+        token=args.token,
+    )
+    return run_report_pipeline(options, args.config)
 
 
 if __name__ == "__main__":

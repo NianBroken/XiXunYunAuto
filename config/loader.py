@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,10 @@ from core.models import (
     AccountConfig,
     ApiConfig,
     NotificationConfig,
+    ReportConfig,
     ResolvedConfig,
+    ScheduleConfig,
+    ScheduleTaskConfig,
     SignConfig,
     RuntimeOptions,
 )
@@ -38,6 +42,11 @@ DEFAULT_FROM_SOURCE = "app"
 DEFAULT_SYSTEM_VERSION = "27.0"
 DEFAULT_DEVICE_MODEL = "iPhone"
 DEFAULT_TLS_IMPERSONATE = "safari_ios"
+# 时间表与报告默认值。
+DEFAULT_CATCH_UP_MINUTES = 30
+DEFAULT_REPORT_MODEL = "gemini-1.5-flash"
+DEFAULT_REPORT_ROLE = "实习生"
+DEFAULT_REPORT_GENERATOR = "auto"
 # 这两个默认环境变量名分别对应整包 Secret JSON 和 GitHub Actions 手动输入的强制推送开关。
 DEFAULT_SECRET_OVERRIDES_ENV_NAME = "XIXUNYUN_SECRET_OVERRIDES_JSON"
 DEFAULT_FORCE_PUSH_ENV_NAME = "XIXUNYUN_FORCE_PUSH"
@@ -48,8 +57,13 @@ class ConfigError(Exception):
     pass
 
 
-def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
+def load_config(
+    config_path: str,
+    is_github_actions: bool,
+    field_overrides: dict[str, str] | None = None,
+) -> ResolvedConfig:
     # 配置读取流程固定为先加载 JSON，再按字段规则补 Secret JSON 和环境变量。
+    # field_overrides 用于调度器等场景在解析完成后做任务级覆盖（如指定签到类型）。
     config_file = Path(config_path)
     if not config_file.exists():
         raise ConfigError(f"配置文件不存在: {config_file.resolve()}")
@@ -70,6 +84,10 @@ def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
         raw_config.get("notification", {}), "notification"
     )
     api_section = _ensure_mapping_value(raw_config.get("api", {}), "api")
+    schedule_section = _ensure_mapping_value(
+        raw_config.get("schedule", {}), "schedule"
+    )
+    report_section = _ensure_mapping_value(raw_config.get("report", {}), "report")
 
     # 这两个环境变量名本身也允许通过配置文件改写。
     secret_overrides_env = str(
@@ -329,6 +347,50 @@ def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
         ),
     )
 
+    # schedule 区块保存每日任务时间表，全部为普通 JSON 结构，不参与 Secret/环境变量补值。
+    schedule = _parse_schedule_config(schedule_section)
+    # report 区块保存 AI 实习报告默认参数，支持字段级环境变量（如 GEMINI_API_KEY）。
+    report = ReportConfig(
+        api_key=_resolve_value(
+            report_section,
+            secret_overrides,
+            ["report", "api_key"],
+            is_github_actions,
+            source_map,
+        ),
+        model=_resolve_value_with_default(
+            report_section,
+            secret_overrides,
+            ["report", "model"],
+            is_github_actions,
+            source_map,
+            DEFAULT_REPORT_MODEL,
+        ),
+        role=_resolve_value_with_default(
+            report_section,
+            secret_overrides,
+            ["report", "role"],
+            is_github_actions,
+            source_map,
+            DEFAULT_REPORT_ROLE,
+        ),
+        theme=_resolve_value(
+            report_section,
+            secret_overrides,
+            ["report", "theme"],
+            is_github_actions,
+            source_map,
+        ),
+        generator=_resolve_value_with_default(
+            report_section,
+            secret_overrides,
+            ["report", "generator"],
+            is_github_actions,
+            source_map,
+            DEFAULT_REPORT_GENERATOR,
+        ),
+    )
+
     # 通知请求模板允许保留动态结构，因此会单独走模板合并逻辑。
     # 模板中的动态值来源和层级对象会在这里完成规整，发送阶段只读取最终模板。
     notification_request_template = _merge_request_template(
@@ -368,6 +430,11 @@ def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
         ),
     )
 
+    # 任务级覆盖发生在全部字段解析之后、运行前校验之前。
+    # 调度器通过这里指定本次执行的签到类型，不影响配置文件内容。
+    if field_overrides:
+        _apply_field_overrides(sign, source_map, field_overrides)
+
     # 所有字段解析完成后再统一做运行前校验，避免主流程进入半配置状态。
     _validate_config(account, sign, runtime, notification, api)
 
@@ -381,6 +448,8 @@ def load_config(config_path: str, is_github_actions: bool) -> ResolvedConfig:
         api=api,
         account=account,
         sign=sign,
+        schedule=schedule,
+        report=report,
         notification=notification,
         source_map=source_map,
     )
@@ -631,6 +700,118 @@ def _resolve_value_with_default(
         return resolved
     source_map[".".join(path_parts)] = "default"
     return default_value
+
+
+def _apply_field_overrides(
+    sign: SignConfig, source_map: dict[str, str], overrides: dict[str, str]
+) -> None:
+    # 当前支持任务级覆盖的字段：签到类型文本（sign.target_type）和目标签到值（sign.remark）。
+    for key, raw_value in overrides.items():
+        value = str(raw_value or "").strip()
+        if key == "sign.target_type" and value:
+            sign.target_type = value
+            source_map["sign.target_type"] = "schedule"
+        elif key == "sign.remark":
+            sign.remark = value
+            source_map["sign.remark"] = "schedule"
+
+
+def _parse_schedule_config(section: dict[str, Any]) -> ScheduleConfig:
+    # 时间表整体解析：enabled 总开关、catch_up_minutes 补跑窗口、tasks 任务列表。
+    enabled = _read_bool_setting(section, "enabled", default=True)
+    catch_up_minutes = _read_int_setting(
+        section, "catch_up_minutes", default=DEFAULT_CATCH_UP_MINUTES, minimum=0
+    )
+    raw_tasks = section.get("tasks", [])
+    if not isinstance(raw_tasks, list):
+        raise ConfigError("schedule.tasks 必须是数组")
+    tasks: list[ScheduleTaskConfig] = []
+    for index, raw_task in enumerate(raw_tasks):
+        tasks.append(_parse_schedule_task(raw_task, index))
+    return ScheduleConfig(
+        enabled=enabled, catch_up_minutes=catch_up_minutes, tasks=tasks
+    )
+
+
+def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
+    # 单个任务解析：时间格式、星期集合、动作类型和报告参数都在这里完成校验与规整。
+    field_prefix = f"schedule.tasks[{index}]"
+    if not isinstance(raw_task, dict):
+        raise ConfigError(f"{field_prefix} 必须是对象")
+
+    name = str(raw_task.get("name", "")).strip() or f"任务{index + 1}"
+
+    time_text = str(raw_task.get("time", "")).strip()
+    time_match = re.match(r"^(\d{1,2}):(\d{2})$", time_text)
+    if not time_match:
+        raise ConfigError(f"{field_prefix}.time 必须形如 07:00")
+    hour = int(time_match.group(1))
+    minute = int(time_match.group(2))
+    if hour > 23 or minute > 59:
+        raise ConfigError(f"{field_prefix}.time 不是合法时间")
+    normalized_time = f"{hour:02d}:{minute:02d}"
+
+    raw_weekday = raw_task.get("weekday", [])
+    if raw_weekday in (None, ""):
+        raw_weekday = []
+    if not isinstance(raw_weekday, list):
+        raise ConfigError(
+            f"{field_prefix}.weekday 必须是数组（1=周一 ... 7=周日，空数组=每天）"
+        )
+    weekday: list[int] = []
+    for item in raw_weekday:
+        try:
+            day_number = int(item)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                f"{field_prefix}.weekday 元素必须是 1-7 的整数"
+            ) from exc
+        if day_number < 1 or day_number > 7:
+            raise ConfigError(f"{field_prefix}.weekday 元素必须是 1-7 的整数")
+        if day_number not in weekday:
+            weekday.append(day_number)
+
+    action = str(raw_task.get("action", "sign")).strip().lower() or "sign"
+    if action not in {"sign", "report"}:
+        raise ConfigError(f"{field_prefix}.action 只支持 sign 或 report")
+
+    business_type = (
+        str(raw_task.get("business_type", "day")).strip().lower() or "day"
+    )
+    if business_type not in {"day", "week", "month"}:
+        raise ConfigError(
+            f"{field_prefix}.business_type 只支持 day / week / month"
+        )
+
+    enabled_value = _parse_bool_value(raw_task.get("enabled", True))
+    if enabled_value is None:
+        raise ConfigError(f"{field_prefix}.enabled 必须是 true 或 false")
+    dry_run_value = _parse_bool_value(raw_task.get("dry_run", False))
+    if dry_run_value is None:
+        raise ConfigError(f"{field_prefix}.dry_run 必须是 true 或 false")
+
+    try:
+        month = int(raw_task.get("month", 1))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{field_prefix}.month 必须是整数") from exc
+
+    return ScheduleTaskConfig(
+        name=name,
+        enabled=enabled_value,
+        time_text=normalized_time,
+        weekday=weekday,
+        action=action,
+        sign_type=str(raw_task.get("sign_type", "")).strip(),
+        remark=str(raw_task.get("remark", "")).strip(),
+        business_type=business_type,
+        role=str(raw_task.get("role", "")).strip(),
+        theme=str(raw_task.get("theme", "")).strip(),
+        month=month,
+        image=str(raw_task.get("image", "")).strip(),
+        generator=str(raw_task.get("generator", "auto")).strip() or "auto",
+        content_file=str(raw_task.get("content_file", "")).strip(),
+        dry_run=dry_run_value,
+    )
 
 
 def _merge_request_template(

@@ -6,4 +6,6 @@ __pycache__/
 output/raw_responses/
 config/config.json
 config/device_identity.json
+config/scheduler_state.json
 logs/
+*.har

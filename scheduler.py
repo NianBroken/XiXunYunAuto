@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+# 习讯云每日任务调度器（本地运行版）。
+# 按 config/config.json 中的 schedule 区块执行每日任务：
+#   - 签到任务（action=sign）：到点按指定签到类型（如 上班 / 下班）发起签到；
+#   - 报告任务（action=report）：到点生成并提交 AI 实习报告（日报 / 周报 / 月报）。
+#
+# 三种运行方式（Linux 上推荐前两种，由你自己的 cron / systemd 触发）：
+#   python scheduler.py daemon                  # 常驻模式：进程内自行到点触发（systemd/nohup 常驻）
+#   python scheduler.py once                    # 单次检查：由 cron 每分钟触发，到期任务自动执行
+#   python scheduler.py run --task "上班签到"    # 手动立即执行指定任务（补跑）
+#
+# 其他：
+#   python scheduler.py list                    # 查看当前时间表
+#
+# 去重逻辑：每个任务每天只自动执行一次（记录在 config/scheduler_state.json）。
+# 补跑逻辑：错过计划时间后在 schedule.catch_up_minutes 窗口内仍会补跑（需进程/定时器在窗口内触发）。
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+# 调度状态文件与配置文件同目录，记录每个任务最近一次成功执行日期。
+STATE_FILE_NAME = "scheduler_state.json"
+
+WEEKDAY_LABELS = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="习讯云每日任务调度器：按 schedule 时间表执行签到与报告任务",
+    )
+    parser.add_argument(
+        "--config",
+        default=os.getenv("XIXUNYUN_CONFIG_PATH", "config/config.json"),
+        help="配置文件路径，默认 config/config.json",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("list", help="查看当前时间表")
+
+    once_parser = subparsers.add_parser("once", help="单次检查并执行到期任务（适合 cron 每分钟触发）")
+    once_parser.add_argument("--dry-run", action="store_true", help="只显示将执行的任务，不真正执行")
+
+    daemon_parser = subparsers.add_parser("daemon", help="常驻运行，进程内自行到点触发")
+    daemon_parser.add_argument("--interval", type=int, default=20, help="轮询间隔秒数，默认 20")
+
+    run_parser = subparsers.add_parser("run", help="手动立即执行指定任务（忽略时间与去重）")
+    run_parser.add_argument("--task", required=True, help="任务名称（与 schedule.tasks[].name 一致）")
+    run_parser.add_argument("--dry-run", action="store_true", help="只显示将执行的任务，不真正执行")
+    return parser.parse_args()
+
+
+def now_in_timezone(timezone_name: str) -> datetime:
+    # 调度时间全部基于配置时区计算。
+    from support.time_utils import now_in_timezone as _now
+
+    return _now(timezone_name)
+
+
+def log(message: str) -> None:
+    # 统一带时间戳输出，方便重定向到日志文件后排查。
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{stamp}] {message}", flush=True)
+
+
+def load_config(config_path: str):  # type: ignore[no-untyped-def]
+    from config.loader import load_config as _load
+
+    # 调度器始终按本地运行语义加载配置（字段级环境变量同样生效）。
+    return _load(config_path, False)
+
+
+def state_path_for(config_path: str) -> Path:
+    return Path(config_path).resolve().parent / STATE_FILE_NAME
+
+
+def load_state(state_path: Path) -> dict:
+    if not state_path.exists():
+        return {"done": {}, "last": {}}
+    try:
+        parsed = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"done": {}, "last": {}}
+    if not isinstance(parsed, dict):
+        return {"done": {}, "last": {}}
+    parsed.setdefault("done", {})
+    parsed.setdefault("last", {})
+    return parsed
+
+
+def save_state(state_path: Path, state: dict) -> None:
+    try:
+        state_path.write_text(
+            json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        log(f"警告: 调度状态保存失败 {exc}")
+
+
+def scheduled_datetime(now: datetime, time_text: str) -> datetime:
+    hour_text, minute_text = time_text.split(":")
+    return now.replace(hour=int(hour_text), minute=int(minute_text), second=0, microsecond=0)
+
+
+def is_due(task, now: datetime, catch_up_minutes: int, state: dict) -> bool:  # type: ignore[no-untyped-def]
+    # 到点判定：启用 + 星期匹配 + 已过计划时间 + 仍在补跑窗口内 + 今天尚未执行过。
+    if not task.enabled:
+        return False
+    if task.weekday and now.isoweekday() not in task.weekday:
+        return False
+    scheduled = scheduled_datetime(now, task.time_text)
+    if now < scheduled:
+        return False
+    if now - scheduled > timedelta(minutes=catch_up_minutes):
+        return False
+    today = now.strftime("%Y-%m-%d")
+    if state.get("done", {}).get(task.name) == today:
+        return False
+    return True
+
+
+def mark_done(state: dict, task, result_code: int, now: datetime) -> None:  # type: ignore[no-untyped-def]
+    # 记录今天已执行及最近一次结果，防止同一任务被反复触发。
+    today = now.strftime("%Y-%m-%d")
+    state.setdefault("done", {})[task.name] = today
+    state.setdefault("last", {})[task.name] = {
+        "date": today,
+        "time": now.strftime("%H:%M:%S"),
+        "result_code": int(result_code),
+    }
+
+
+def describe_task(task) -> str:  # type: ignore[no-untyped-def]
+    # 输出适合展示的单行任务描述。
+    if task.weekday:
+        weekday_text = "/".join(WEEKDAY_LABELS.get(day, str(day)) for day in task.weekday)
+    else:
+        weekday_text = "每天"
+    if task.action == "sign":
+        detail = f"签到 {task.sign_type or '默认类型'}"
+        if task.remark:
+            detail += f" [remark={task.remark}]"
+    else:
+        from ai_report import REPORT_NAME
+
+        detail = f"{REPORT_NAME.get(task.business_type, task.business_type)}"
+        if task.role:
+            detail += f" 岗位={task.role}"
+        if task.theme:
+            detail += f" 主题={task.theme}"
+        if task.dry_run:
+            detail += " [dry-run]"
+    status_text = "启用" if task.enabled else "停用"
+    return f"{task.time_text}  {weekday_text:<12} {task.action:<7} {detail}  （{task.name}，{status_text}）"
+
+
+def build_sign_overrides(task) -> dict[str, str]:  # type: ignore[no-untyped-def]
+    # 任务级签到类型覆盖：优先直接指定 remark，其次按签到类型文本动态匹配。
+    overrides: dict[str, str] = {}
+    if task.remark.strip():
+        overrides["sign.remark"] = task.remark.strip()
+    elif task.sign_type.strip():
+        overrides["sign.target_type"] = task.sign_type.strip()
+    return overrides
+
+
+def execute_task(task, config_path: str, dry_run: bool) -> int:  # type: ignore[no-untyped-def]
+    # 执行单个任务，返回业务退出码（0 表示流程成功完成）。
+    if task.action == "sign":
+        overrides = build_sign_overrides(task)
+        if dry_run:
+            log(f"[dry-run] 将执行签到任务「{task.name}」覆盖参数={overrides or '默认配置'}")
+            return 0
+        log(f"执行签到任务「{task.name}」 参数={overrides or '默认配置'}")
+        import main as app
+
+        return app.main(overrides)
+    # action == report
+    from ai_report import ReportOptions, run_report_pipeline
+
+    images = [item.strip() for item in task.image.replace(";", ",").split(",") if item.strip()]
+    options = ReportOptions(
+        role=task.role,
+        theme=task.theme,
+        month=task.month,
+        business_type=task.business_type,
+        images=images,
+        generator=task.generator,
+        content_file=task.content_file,
+        dry_run=task.dry_run or dry_run,
+    )
+    if dry_run:
+        log(f"[dry-run] 将执行报告任务「{task.name}」 类型={task.business_type} 主题={task.theme or '默认'}")
+        return 0
+    log(f"执行报告任务「{task.name}」 类型={task.business_type} 主题={task.theme or '默认'}")
+    return run_report_pipeline(options, config_path)
+
+
+def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
+    # 单次扫描：找出并顺序执行所有到期任务，返回执行数量。
+    config = load_config(config_path)
+    schedule = config.schedule
+    if not schedule.enabled:
+        log("时间表总开关为关闭状态（schedule.enabled=false），跳过所有任务")
+        return 0
+
+    moment = now_in_timezone(config.runtime.timezone_name)
+    state_path = state_path_for(config_path)
+    state = load_state(state_path)
+    executed = 0
+    for task in schedule.tasks:
+        if not is_due(task, moment, schedule.catch_up_minutes, state):
+            continue
+        result_code = execute_task(task, config_path, dry_run)
+        if not dry_run:
+            mark_done(state, task, result_code, moment)
+            save_state(state_path, state)
+        executed += 1
+    return executed
+
+
+def command_list(config_path: str) -> int:
+    config = load_config(config_path)
+    schedule = config.schedule
+    moment = now_in_timezone(config.runtime.timezone_name)
+    print("=" * 78)
+    print("习讯云每日任务时间表")
+    print("=" * 78)
+    print(f"当前时间: {moment.strftime('%Y-%m-%d %H:%M:%S %Z')}  时区: {config.runtime.timezone_name}")
+    print(f"总开关: {'启用' if schedule.enabled else '停用'}   补跑窗口: {schedule.catch_up_minutes} 分钟")
+    print("-" * 78)
+    if not schedule.tasks:
+        print("（时间表为空，请在配置 schedule.tasks 中或 Web 界面里添加任务）")
+        return 0
+    state = load_state(state_path_for(config_path))
+    today = moment.strftime("%Y-%m-%d")
+    for task in schedule.tasks:
+        done_text = "（今日已执行）" if state.get("done", {}).get(task.name) == today else ""
+        print("  " + describe_task(task) + done_text)
+    return 0
+
+
+def command_once(config_path: str, dry_run: bool) -> int:
+    executed = run_due_tasks(config_path, dry_run=dry_run)
+    if executed == 0:
+        log("当前没有到期任务")
+    else:
+        log(f"本次共执行 {executed} 个任务")
+    return 0
+
+
+def command_daemon(config_path: str, interval: int) -> int:
+    log(f"调度器常驻启动，配置: {config_path}，轮询间隔 {interval} 秒（Ctrl+C 退出）")
+    while True:
+        try:
+            run_due_tasks(config_path)
+        except KeyboardInterrupt:
+            log("收到退出信号，调度器停止")
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            # 单次扫描失败（例如配置改到一半）不影响后续轮询。
+            log(f"本轮扫描异常: {exc}")
+        try:
+            time.sleep(interval)
+        except KeyboardInterrupt:
+            log("收到退出信号，调度器停止")
+            return 0
+
+
+def command_run(config_path: str, task_name: str, dry_run: bool) -> int:
+    config = load_config(config_path)
+    matched = None
+    for task in config.schedule.tasks:
+        if task.name == task_name:
+            matched = task
+            break
+    if matched is None:
+        names = "、".join(task.name for task in config.schedule.tasks) or "（无）"
+        log(f"未找到任务「{task_name}」，当前可用任务: {names}")
+        return 1
+    result_code = execute_task(matched, config_path, dry_run)
+    if not dry_run:
+        moment = now_in_timezone(config.runtime.timezone_name)
+        state_path = state_path_for(config_path)
+        state = load_state(state_path)
+        mark_done(state, matched, result_code, moment)
+        save_state(state_path, state)
+    return result_code
+
+
+def main() -> int:
+    # Windows 控制台默认 GBK 编码时，保证中文输出不会因为编码问题中断。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    args = parse_args()
+    # 先固定配置文件路径，确保后续被导入的主程序读取同一份配置。
+    os.environ.setdefault("XIXUNYUN_CONFIG_PATH", args.config)
+
+    if args.command == "list":
+        return command_list(args.config)
+    if args.command == "once":
+        return command_once(args.config, args.dry_run)
+    if args.command == "daemon":
+        return command_daemon(args.config, args.interval)
+    if args.command == "run":
+        return command_run(args.config, args.task, args.dry_run)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

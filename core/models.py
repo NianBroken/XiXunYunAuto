@@ -96,6 +96,67 @@ class ApiConfig:
 
 
 @dataclass(slots=True)
+class ScheduleTaskConfig:
+    # 这个对象描述时间表里的单个任务。
+    # name 表示任务名称，同时用作去重状态键。
+    name: str
+    # enabled 表示任务是否启用。
+    enabled: bool
+    # time_text 表示执行时间，格式 HH:MM。
+    time_text: str
+    # weekday 表示允许执行的星期集合（1=周一 ... 7=周日），空列表表示每天。
+    weekday: list[int]
+    # action 表示任务动作：sign 发起签到，report 提交实习报告。
+    action: str
+    # sign_type 表示签到类型文本（action=sign 时使用，如 上班/下班）。
+    sign_type: str
+    # remark 表示直接指定的签到类型值（action=sign 时使用），留空时按 sign_type 动态匹配。
+    remark: str
+    # business_type 表示报告类型：day 日报 / week 周报 / month 月报。
+    business_type: str
+    # role 表示报告中的实习岗位角色。
+    role: str
+    # theme 表示生成报告的 AI 主题（例如物流管理系统后端开发）。
+    theme: str
+    # month 表示“第几个月”的描述值。
+    month: int
+    # image 表示报告附带的图片路径（可留空）。
+    image: str
+    # generator 表示报告内容生成方式：auto / gemini / template。
+    generator: str
+    # content_file 表示直接读取报告内容的文件路径（可留空）。
+    content_file: str
+    # dry_run 表示只生成不提交。
+    dry_run: bool
+
+
+@dataclass(slots=True)
+class ScheduleConfig:
+    # 这个对象保存每日任务时间表的整体配置。
+    # enabled 表示时间表总开关。
+    enabled: bool
+    # catch_up_minutes 表示错过计划时间后的补跑窗口（分钟）。
+    catch_up_minutes: int
+    # tasks 保存全部任务定义。
+    tasks: list[ScheduleTaskConfig]
+
+
+@dataclass(slots=True)
+class ReportConfig:
+    # 这个对象保存 AI 实习报告的默认参数，时间表任务会在此基础上做覆盖。
+    # api_key 表示 Gemini API Key，留空时使用离线模板生成。
+    api_key: str
+    # model 表示 Gemini 模型名。
+    model: str
+    # role 表示默认实习岗位角色。
+    role: str
+    # theme 表示默认生成主题。
+    theme: str
+    # generator 表示默认生成方式：auto / gemini / template。
+    generator: str
+
+
+@dataclass(slots=True)
 class NotificationConfig:
     # 这个对象保存消息推送相关配置。
     # enabled 表示是否启用消息推送。
@@ -127,6 +188,10 @@ class ResolvedConfig:
     account: AccountConfig
     # sign 保存签到类型匹配规则。
     sign: SignConfig
+    # schedule 保存每日任务时间表配置。
+    schedule: ScheduleConfig
+    # report 保存 AI 实习报告的默认参数。
+    report: ReportConfig
     # notification 保存消息推送配置。
     notification: NotificationConfig
     # source_map 记录每个配置字段最终来自哪里。

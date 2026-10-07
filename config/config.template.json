@@ -250,5 +250,92 @@
         }
       }
     }
+  },
+  "report": {
+    "_comment": "这个区块保存 AI 实习报告的默认参数。时间表中的报告任务可以单独覆盖这些值。",
+    "api_key": {
+      "_comment": "api_key 的 value 表示 Gemini API Key。留空时读取环境变量 GEMINI_API_KEY；仍为空则使用内置离线模板生成。env_name 表示对应的环境变量名。",
+      "value": "AIzaSyExampleReplaceWithYourKey",
+      "env_name": "GEMINI_API_KEY"
+    },
+    "model": {
+      "_comment": "model 的 value 表示 Gemini 模型名。env_name 表示对应的环境变量名。",
+      "value": "gemini-1.5-flash",
+      "env_name": "GEMINI_MODEL"
+    },
+    "role": {
+      "_comment": "role 的 value 表示默认实习岗位角色，例如 Java 后端开发实习生。时间表任务未指定角色时使用。env_name 表示对应的环境变量名。",
+      "value": "实习生",
+      "env_name": "XIXUNYUN_REPORT_ROLE"
+    },
+    "theme": {
+      "_comment": "theme 的 value 表示默认生成主题，例如物流管理系统后端开发。时间表任务未指定主题时使用。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_REPORT_THEME"
+    },
+    "generator": {
+      "_comment": "generator 的 value 表示默认生成方式：auto（有 Key 用 Gemini）/ gemini / template（离线模板）。env_name 表示对应的环境变量名。",
+      "value": "auto",
+      "env_name": "XIXUNYUN_REPORT_GENERATOR"
+    }
+  },
+  "schedule": {
+    "_comment": "这个区块保存每日任务时间表，由 scheduler.py 执行。time 为 HH:MM；weekday 为空数组表示每天，1=周一 ... 7=周日；action=sign 签到（sign_type/remark 指定类型）或 report 报告（business_type/role/theme 等）。",
+    "enabled": true,
+    "catch_up_minutes": 30,
+    "tasks": [
+      {
+        "_comment": "示例：每天 7:00 上班签到。remark 为 0 直接指定签到值；留空则按 sign_type 在 mark_list 中动态匹配。",
+        "name": "上班签到",
+        "enabled": true,
+        "time": "07:00",
+        "weekday": [],
+        "action": "sign",
+        "sign_type": "上班",
+        "remark": "0"
+      },
+      {
+        "_comment": "示例：每天 21:00 下班签到（学校 2186 实测 8=下班）。",
+        "name": "下班签到",
+        "enabled": true,
+        "time": "21:00",
+        "weekday": [],
+        "action": "sign",
+        "sign_type": "下班",
+        "remark": "8"
+      },
+      {
+        "_comment": "示例：每天 22:00 发送日报（需启用并配置 Gemini API Key）。",
+        "name": "每日日报",
+        "enabled": false,
+        "time": "22:00",
+        "weekday": [],
+        "action": "report",
+        "business_type": "day",
+        "role": "实习生",
+        "theme": "实习岗位日常工作",
+        "month": 1,
+        "image": "",
+        "generator": "auto",
+        "content_file": "",
+        "dry_run": false
+      },
+      {
+        "_comment": "示例：每周日 21:30 发送周报（weekday=[7] 表示仅周日执行）。",
+        "name": "每周周报",
+        "enabled": false,
+        "time": "21:30",
+        "weekday": [7],
+        "action": "report",
+        "business_type": "week",
+        "role": "实习生",
+        "theme": "实习岗位工作进展",
+        "month": 1,
+        "image": "",
+        "generator": "auto",
+        "content_file": "",
+        "dry_run": false
+      }
+    ]
   }
 }

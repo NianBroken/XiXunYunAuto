@@ -13,17 +13,17 @@
 
 ## 目前支持的功能
 
-1. 自动获取首次签到的地址、经纬度等信息。
+1. 自动获取签到的地址、经纬度等信息，支持自定义签到地址与经纬度。
 
-2. 支持自定义签到地址、经纬度等信息。
+2. 根据设定的签到信息自动发起签到，并校验签到结果。
 
-3. 根据设定的签到地址和经纬度信息自动发起签到。
+3. 向手机推送签到结果（Bark）。
 
-4. 向手机推送签到结果。
+4. 每日任务时间表（`scheduler.py`）：到点签到上班/下班/其他类型，到点发送 AI 日报/周报/月报。
 
-5. 本地一键运行脚本（`run_local.bat`）与本地状态自查工具（`query_status.py`）。
+5. 本地 Web 管理界面（`webui.py`）：可视化编辑账号登录信息、签到信息、推送与报告配置、时间表。
 
-6. AI 实习报告（周报/月报）自动生成与提交（`ai_report.py`，含 Gemini 与离线模板两种生成方式）。
+6. 本地状态自查（`query_status.py`）与 AI 实习报告工具（`ai_report.py`，Gemini / 离线模板）。
 
 ## 本地运行（推荐）
 
@@ -68,31 +68,26 @@
 
    Windows 用户也可以直接双击 `run_local.bat`（会自动安装依赖并执行）。
 
-5. 设置每天自动打卡（7:00 上班 / 21:00 下班）：
+5. 配置每日任务时间表（几点签到上班 / 下班、几点发日报 / 周报）：
 
-   Windows 下运行一次注册脚本，会自动创建两个计划任务：
+   时间表保存在 `config/config.json` 的 `schedule` 区块（默认已带「7:00 上班」「21:00 下班」两个任务），
+   也可以直接用 Web 管理界面编辑（见下文）。任务由 `scheduler.py` 执行：
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File setup_schedule.ps1
+   ```bash
+   # 方式一（推荐，Linux 常驻）：进程自己到点触发，交给 systemd / screen / nohup 常驻
+   python scheduler.py daemon
+
+   # 方式二：交给你自己创建的系统 cron（每分钟检查一次，到期自动执行）
+   * * * * * cd /path/to/XiXunYunAuto && python scheduler.py once >> logs/scheduler.log 2>&1
+
+   # 方式三：手动补跑指定任务
+   python scheduler.py run --task "上班签到"
    ```
 
-   | 计划任务 | 时间 | 执行脚本 | 签到类型 |
-   | ---- | ---- | ---- | ---- |
-   | `XiXunYun-Morning-0700` | 每天 7:00 | `run_morning.bat` | 上班（remark=0） |
-   | `XiXunYun-Evening-2100` | 每天 21:00 | `run_evening.bat` | 下班（remark=8） |
-
-   - 运行日志：`logs/signin_morning.log`、`logs/signin_evening.log`；
-   - 删除计划任务：`powershell -ExecutionPolicy Bypass -File remove_schedule.ps1`；
-   - 计划任务默认「仅在用户登录时运行」；如需未登录也执行，在「任务计划程序」中把对应任务的
-     安全选项改为「不管用户是否登录都要运行」并输入 Windows 密码；
-   - Linux / macOS（crontab 两条）：
-
-     ```cron
-     0 7  * * * cd /path/to/XiXunYunAuto && XIXUNYUN_SIGN_REMARK=0 python main.py >> logs/signin_morning.log 2>&1
-     0 21 * * * cd /path/to/XiXunYunAuto && XIXUNYUN_SIGN_REMARK=8 python main.py >> logs/signin_evening.log 2>&1
-     ```
-
-   - 手动运行一次（按配置默认「上班」）：双击 `run_local.bat` 或执行 `python main.py`。
+   - 每个任务每天只自动执行一次（记录在 `config/scheduler_state.json`）；
+   - 错过计划时间后，在 `schedule.catch_up_minutes`（默认 30 分钟）窗口内自动补跑；
+   - 查看当前时间表：`python scheduler.py list`；
+   - 也可以给每个任务单独写 cron：`0 7 * * * cd /path/to/XiXunYunAuto && python scheduler.py run --task "上班签到"`。
 
 ### 本地环境变量（可选）
 
@@ -120,21 +115,21 @@ python query_status.py
 输出示例（节选）：
 
 ```text
-今日是否已签到: 否
-本月签到次数  : 12
-连续签到天数  : 5
+今日是否已签到: 是
+本月签到次数  : 14
+连续签到天数  : 38
 签到类型映射（mark_list，key -> value）：
   0 -> 上班
-  2 -> 放假
+  8 -> 下班
 ```
 
-### 2. AI 实习报告（周报/月报）
+### 2. AI 实习报告（日报/周报/月报）
 
 流程与 `xixunyunsign` 的自动报告命令一致：登录 → 上传图片附件 → AI 生成内容 → 提交报告。
 
 ```bash
-# 月报（Gemini 生成）
-python ai_report.py --role "Java 后端开发实习生" --month 2 \
+# 月报（Gemini 生成，带主题）
+python ai_report.py --role "Java 后端开发实习生" --theme "物流管理系统后端开发" --month 2 \
   --start-date 2026/09/01 --end-date 2026/09/30 \
   --image ./report.jpg --api-key <你的 Gemini API Key>
 
@@ -142,14 +137,51 @@ python ai_report.py --role "Java 后端开发实习生" --month 2 \
 python ai_report.py --role "前端开发实习生" --business-type week \
   --start-date 2026/09/22 --end-date 2026/09/28
 
+# 日报（日期省略时自动取当天）
+python ai_report.py --role "测试实习生" --business-type day --theme "接口自动化测试"
+
 # 只生成和打印载荷，不真正提交
 python ai_report.py --role "测试实习生" --dry-run
 ```
 
 - 使用的账号即 `config/config.json` 中配置的账号；
-- `--business-type` 默认 `month`（月报），按学校要求可尝试 `week`（周报）；
-- 未提供 `--api-key` 时使用内置离线模板生成内容；
-- 日期格式为 `2026/09/01`，省略时按月或最近 7 天自动推算。
+- `--business-type` 支持 `day` 日报 / `week` 周报 / `month` 月报（默认 `month`）；
+- `--role`、`--theme`、`--api-key` 缺省时读取配置 `report` 区块（`api_key` 也可用环境变量 `GEMINI_API_KEY`）；
+- 未提供 API Key 时使用内置离线模板生成内容；
+- 日期格式为 `2026/09/01`，省略时按报告类型自动推算（日报=当天，周报=本周一到周日，月报=当月）。
+
+### 3. 每日任务时间表（scheduler.py）
+
+在 `config/config.json` 的 `schedule` 区块（或用 Web 界面）定义每天几点做什么：
+
+| 字段 | 说明 |
+| ---- | ---- |
+| `name` | 任务名称（唯一，用于去重与手动补跑） |
+| `time` | 执行时间，`HH:MM` |
+| `weekday` | 执行日数组：`[]`=每天，`1`=周一 … `7`=周日（如 `[7]` 仅周日） |
+| `action` | `sign` 签到 / `report` 报告 |
+| `sign_type` / `remark` | 签到类型文本 / 直接指定的签到值（remark 优先） |
+| `business_type` | 报告类型：`day` / `week` / `month` |
+| `role` / `theme` | 报告岗位角色 / AI 生成主题 |
+| `image` / `generator` / `content_file` / `dry_run` | 报告附件 / 生成方式 / 内容文件 / 只生成不提交 |
+
+```bash
+python scheduler.py list                     # 查看时间表
+python scheduler.py daemon                   # 常驻到点执行（systemd / nohup）
+python scheduler.py once                     # cron 模式单次检查（每分钟执行）
+python scheduler.py run --task "上班签到"     # 手动补跑指定任务
+```
+
+### 4. 本地 Web 管理界面（webui.py）
+
+```bash
+python webui.py                # 默认 http://127.0.0.1:8787
+python webui.py --port 9000    # 自定义端口
+```
+
+页面里可以管理：账号登录信息、签到信息、推送与报告配置、每日任务时间表，
+并提供「测试推送」「状态查询」「查看调度器执行记录」按钮。
+只监听本机回环地址（配置里包含账号密码，请勿暴露到公网）。
 
 ## 推送服务
 

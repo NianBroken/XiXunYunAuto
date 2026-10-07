@@ -136,21 +136,32 @@ def main() -> int:
         return send_test_push(args.config)
 
     os.environ.setdefault("XIXUNYUN_CONFIG_PATH", args.config)
+    return run_status_query(args.config)
 
-    # 复用主程序中的请求构造与业务函数，保证自查脚本和正式流程使用完全一致的请求形态。
+
+def run_status_query(config_path: str) -> int:
+    # 状态查询的可复用入口：命令行脚本与 Web 管理界面都调用这里。
+    # 只登录并查询签到主页，不发起签到、不发送通知。
     import main as app
     from api.endpoints import build_app_headers
     from support.time_utils import now_in_timezone
 
     environment = app.build_environment()
     try:
-        config = app.load_config(args.config, environment.is_github_actions)
+        config = app.load_config(config_path, environment.is_github_actions)
     except Exception as exc:  # noqa: BLE001
         print(f"配置加载失败: {exc}")
         return 1
 
     client, retry_manager, logger = build_services(config)
     snapshot = app.ExecutionSnapshot(environment_label="本地自查")
+    # 关键修复：自查快照必须补上当天日期文本，否则“今日是否已签到”判定基线为空，
+    # 会永远得到“否”。正式流程里这一步由主程序在启动阶段完成。
+    snapshot.today_text = app.today_text(config.runtime.timezone_name)
+    snapshot.current_time_text = app.format_datetime(
+        now_in_timezone(config.runtime.timezone_name),
+        config.runtime.time_format,
+    )
 
     # 设备标识与请求头构造逻辑与主流程保持一致：配置留空时也会固定保存，不会随机变化。
     app_version = app.resolve_app_version(config)

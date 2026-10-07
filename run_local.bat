@@ -1,6 +1,6 @@
 @echo off
 rem XiXunYun auto sign-in - manual local run (uses sign settings from config.json, default "up").
-rem For scheduled morning/evening runs use run_morning.bat / run_evening.bat instead.
+rem For scheduled runs use scheduler.py instead (see README: daemon / cron / run --task).
 chcp 65001 >nul
 cd /d "%~dp0"
 

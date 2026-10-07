@@ -58,8 +58,9 @@ from support.time_utils import (
 CONFIG_PATH = os.getenv("XIXUNYUN_CONFIG_PATH", "config/config.json")
 
 
-def main() -> int:
+def main(config_overrides: dict[str, str] | None = None) -> int:
     # 主入口统一负责申请和回收本次运行用到的资源，避免异常路径留下未处理状态。
+    # config_overrides 供调度器在任务级覆盖签到类型等参数，普通运行传空即可。
     environment = build_environment()
     config: ResolvedConfig | None = None
     logger: RunLogger | None = None
@@ -75,7 +76,9 @@ def main() -> int:
 
     try:
         # 只有配置加载成功后，程序才继续初始化日志器、原始响应记录器、HTTP 客户端和重试管理器。
-        config = load_config(CONFIG_PATH, environment.is_github_actions)
+        config = load_config(
+            CONFIG_PATH, environment.is_github_actions, config_overrides
+        )
         logger = RunLogger(
             config.runtime.timezone_name, config.runtime.time_format
         )
@@ -514,6 +517,8 @@ def describe_source_value(
         return "当前没有提供有效值"
     if source_id == "message_variable":
         return "已从运行时消息变量读取"
+    if source_id == "schedule":
+        return "已从定时任务配置读取"
     if source_id.startswith("secret_json:"):
         return (
             "已从 GitHub Repository Secret "
@@ -1049,10 +1054,14 @@ def has_signed_today(
     data: dict, sign_in_month: list[dict], today_value: str, timezone_name: str
 ) -> bool:
     # 当天签到判定优先检查 sign_in_month 列表，再回退到根节点 sign_time 文本。
+    # today_value 为空时（调用方未提供）直接基于时区推导当天日期，避免比对基线为空。
+    current_day = (today_value or "").strip() or now_in_timezone(timezone_name).strftime(
+        "%Y-%m-%d"
+    )
     for item in sign_in_month:
         if not isinstance(item, dict):
             continue
-        if str(item.get("sign_time_text", "")).strip() == today_value:
+        if str(item.get("sign_time_text", "")).strip() == current_day:
             return True
         sign_timestamp = item.get("sign_time")
         if sign_timestamp not in (None, ""):
@@ -1061,14 +1070,14 @@ def has_signed_today(
                 local_date = datetime.fromtimestamp(
                     float(sign_timestamp), tz=timezone.utc
                 ).astimezone(now_in_timezone(timezone_name).tzinfo)
-                if local_date.strftime("%Y-%m-%d") == today_value:
+                if local_date.strftime("%Y-%m-%d") == current_day:
                     return True
             except Exception:
                 continue
 
     root_sign_time = str(data.get("sign_time", "")).strip()
     # 根节点 sign_time 仍然可能保留当天日期文本，因此这里继续做最后一次兜底判断。
-    if root_sign_time and root_sign_time.startswith(today_value):
+    if root_sign_time and root_sign_time.startswith(current_day):
         return True
     return False
 
