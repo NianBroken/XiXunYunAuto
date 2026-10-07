@@ -1,0 +1,114 @@
+# 习讯云自动签到 · GitHub Actions 工作流
+# 每天两次自动签到（北京时间 7:00 上班 / 21:00 下班），凭据全部来自仓库 Secrets，仓库文件中不含任何密钥。
+#
+# 定时说明：GitHub Actions 的 cron 使用 UTC，与北京时间相差 8 小时：
+#   - 0 23 * * *  → 北京时间次日 07:00（上班，remark=0）
+#   - 0 13 * * *  → 北京时间当日 21:00（下班，remark=8）
+name: XiXunYunSignin
+
+run-name: ${{ github.workflow }} ${{ github.sha }}
+
+on:
+  schedule:
+    - cron: "0 23 * * *"
+    - cron: "0 13 * * *"
+
+  workflow_dispatch:
+    inputs:
+      sign_remark:
+        description: "签到类型值（0=上班，8=下班）"
+        required: true
+        default: "0"
+        type: choice
+        options:
+          - "0"
+          - "8"
+      force_push_message:
+        description: "重复签到时是否也发送推送"
+        required: true
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: read
+
+jobs:
+  signin:
+    name: Run Auto Signin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@main
+
+      - name: Setup Python
+        uses: actions/setup-python@main
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      # 仓库不包含 config/config.json（含凭据的文件永不提交），运行时由模板生成，
+      # 再由下面的环境变量 / Secrets 补值。
+      - name: Prepare Config
+        run: cp config/config.template.json config/config.json
+
+      - name: Run Auto Signin
+        env:
+          # 定时：21:00（UTC 13:00）那次使用 remark=8（下班），其余使用 remark=0（上班）；
+          # 手动运行时使用输入框选择的值。
+          XIXUNYUN_SIGN_REMARK: ${{ github.event.schedule == '0 13 * * *' && '8' || github.event.inputs.sign_remark || '0' }}
+          XIXUNYUN_FORCE_PUSH: ${{ github.event.inputs.force_push_message || 'false' }}
+
+          # 账号与签到地点（Repository Secrets）
+          XIXUNYUN_SCHOOL_ID: ${{ secrets.XIXUNYUN_SCHOOL_ID }}
+          XIXUNYUN_SCHOOL_NAME: ${{ secrets.XIXUNYUN_SCHOOL_NAME }}
+          XIXUNYUN_ACCOUNT: ${{ secrets.XIXUNYUN_ACCOUNT }}
+          XIXUNYUN_PASSWORD: ${{ secrets.XIXUNYUN_PASSWORD }}
+          XIXUNYUN_ADDRESS: ${{ secrets.XIXUNYUN_ADDRESS }}
+          XIXUNYUN_ADDRESS_NAME: ${{ secrets.XIXUNYUN_ADDRESS_NAME }}
+          XIXUNYUN_LONGITUDE: ${{ secrets.XIXUNYUN_LONGITUDE }}
+          XIXUNYUN_LATITUDE: ${{ secrets.XIXUNYUN_LATITUDE }}
+          XIXUNYUN_SIGN_TYPE: ${{ secrets.XIXUNYUN_SIGN_TYPE }}
+          XIXUNYUN_COORD_JITTER: ${{ secrets.XIXUNYUN_COORD_JITTER }}
+
+          # 接口参数（可选）
+          XIXUNYUN_APP_VERSION: ${{ secrets.XIXUNYUN_APP_VERSION }}
+          XIXUNYUN_API_PLATFORM: ${{ secrets.XIXUNYUN_API_PLATFORM }}
+          XIXUNYUN_API_SYSTEM: ${{ secrets.XIXUNYUN_API_SYSTEM }}
+          XIXUNYUN_API_MODEL: ${{ secrets.XIXUNYUN_API_MODEL }}
+          XIXUNYUN_API_UUID: ${{ secrets.XIXUNYUN_API_UUID }}
+          XIXUNYUN_API_REGISTRATION_ID: ${{ secrets.XIXUNYUN_API_REGISTRATION_ID }}
+          XIXUNYUN_API_USER_AGENT: ${{ secrets.XIXUNYUN_API_USER_AGENT }}
+          XIXUNYUN_API_TLS_IMPERSONATE: ${{ secrets.XIXUNYUN_API_TLS_IMPERSONATE }}
+
+          # 推送（Bark）
+          XIXUNYUN_NOTIFICATION_ENABLED: ${{ secrets.XIXUNYUN_NOTIFICATION_ENABLED }}
+          XIXUNYUN_PUSH_URL: ${{ secrets.XIXUNYUN_PUSH_URL }}
+          XIXUNYUN_PUSH_DEVICE_KEY: ${{ secrets.XIXUNYUN_PUSH_DEVICE_KEY }}
+          XIXUNYUN_PUSH_GROUP: ${{ secrets.XIXUNYUN_PUSH_GROUP }}
+
+          # AI 报告（可选，配置后才生效）
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ secrets.OPENAI_MODEL }}
+          XIXUNYUN_REPORT_ROLE: ${{ secrets.XIXUNYUN_REPORT_ROLE }}
+        run: python main.py
+
+      # 把 Job Summary 原样打印到日志，便于在 Actions 页面直接核对结果。
+      - name: Print Summary Content
+        if: always()
+        run: |
+          if [ -n "$GITHUB_STEP_SUMMARY" ] && [ -f "$GITHUB_STEP_SUMMARY" ]; then
+            awk 'NF { print }' "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Summary is unavailable."
+          fi

@@ -440,7 +440,7 @@ INDEX_HTML = r"""<!doctype html>
   <div class="modal">
     <div class="modal-head">选择学校<button type="button" class="icon-btn" onclick="closeSchoolPicker()">✕</button></div>
     <div class="modal-body">
-      <input type="text" id="schoolSearch" placeholder="输入学校名称或 ID 搜索（如：临沂 / 2186）" oninput="renderSchoolResults()" onkeydown="onSchoolSearchKey(event)">
+      <input type="text" id="schoolSearch" placeholder="输入学校名称或 ID 搜索（如：清华大学 / 8848）" oninput="renderSchoolResults()" onkeydown="onSchoolSearchKey(event)">
       <div class="school-meta" id="schoolMeta">正在加载学校列表……</div>
       <div class="school-list" id="schoolList"></div>
     </div>

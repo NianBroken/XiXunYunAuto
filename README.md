@@ -44,7 +44,13 @@
    python -m pip install -r requirements.txt
    ```
 
-3. 编辑 `config/config.json`，填写账号信息（**只需要填这几个字段即可**）：
+3. 准备配置文件并填写账号信息（**仓库不含 `config/config.json`**，首次运行前先复制模板）：
+
+   ```bash
+   cp config/config.template.json config/config.json
+   ```
+
+   然后编辑 `config/config.json`，填写以下字段即可：
 
    | 字段 | 说明 |
    | ---- | ---- |
@@ -216,12 +222,35 @@ sudo bash deploy.sh uninstall   # 卸载（保留配置；--purge 连配置一�
 
 详见 [docs/Debian部署.md](./docs/Debian部署.md)。
 
+## GitHub Actions 云端运行
+
+仓库内置工作流 `.github/workflows/main.yml`，每天北京时间 **7:00（上班，remark=0）** 与
+**21:00（下班，remark=8）** 自动签到；支持在 Actions 页面手动触发并选择类型。
+
+- **所有凭据只存放在 Repository Secrets**，仓库文件中不含任何密钥；
+- 常用 Secrets（名称 → 说明）：
+
+  | Secret | 说明 |
+  | ---- | ---- |
+  | `XIXUNYUN_SCHOOL_ID` / `XIXUNYUN_SCHOOL_NAME` | 学校 ID / 学校名称（填一个即可） |
+  | `XIXUNYUN_ACCOUNT` / `XIXUNYUN_PASSWORD` | 习讯云账号 / 密码 |
+  | `XIXUNYUN_ADDRESS` / `XIXUNYUN_ADDRESS_NAME` / `XIXUNYUN_LONGITUDE` / `XIXUNYUN_LATITUDE` | 签到地点（留空则自动获取） |
+  | `XIXUNYUN_NOTIFICATION_ENABLED` / `XIXUNYUN_PUSH_DEVICE_KEY` | 推送开关 / Bark device_key |
+  | `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | AI 报告接口（可选） |
+
+- 手动触发：`Actions` → `XiXunYunSignin` → `Run workflow`；
+- 一键发布代码并把本地配置写入 Secrets：
+
+  ```bash
+  python packaging/deploy_to_github.py --sync-secrets
+  ```
+
 ## 推送服务
 
 默认使用 [Bark](https://bark.day.app/#/tutorial) 推送服务。
 
-已按你的 Bark 配置填写完成（device_key：`nnq4YQWBWe3GvThgHgTFsf`，group：习讯云，ttl：600）。
-发送一条测试通知验证配置：
+在 `config/config.json` 的 `notification.request.body_fields.device_key` 填入你的 Bark device_key
+（group / ttl 等常用参数已预填）。发送一条测试通知验证配置：
 
 ```powershell
 python query_status.py --test-push

@@ -34,42 +34,42 @@
     "_comment": "这个区块保存签到主体和地点信息。学校、账号、密码用于登录。地址和经纬度用于发起签到，留空时程序会尝试从签到查询接口中补足。地点名称留空时会回退到运行时默认地址名称。模板中的示例值只用于说明字段用途。",
     "school_name": {
       "_comment": "school_name 的 value 表示学校全称。只有 school_id 为空时程序才会使用这个名称去学校查询接口做精确匹配。env_name 表示对应的环境变量名。",
-      "value": "清华大学",
+      "value": "",
       "env_name": "XIXUNYUN_SCHOOL_NAME"
     },
     "school_id": {
       "_comment": "school_id 的 value 表示学校 ID 字符串。填写后程序会直接使用这个值，并跳过学校名称查询。env_name 表示对应的环境变量名。",
-      "value": "8848",
+      "value": "",
       "env_name": "XIXUNYUN_SCHOOL_ID"
     },
     "account": {
       "_comment": "account 的 value 表示习讯云登录账号。env_name 表示对应的环境变量名。",
-      "value": "15580009000",
+      "value": "",
       "env_name": "XIXUNYUN_ACCOUNT"
     },
     "password": {
       "_comment": "password 的 value 表示习讯云登录密码。env_name 表示对应的环境变量名。",
-      "value": "nianbroken123abc",
+      "value": "",
       "env_name": "XIXUNYUN_PASSWORD"
     },
     "address": {
       "_comment": "address 的 value 表示签到提交时使用的详细地址。留空时程序会优先尝试从签到查询接口返回的 mid_sign_address 中补足。env_name 表示对应的环境变量名。",
-      "value": "北京市海淀区科学院南路2号融科资讯中心B座14层",
+      "value": "",
       "env_name": "XIXUNYUN_ADDRESS"
     },
     "address_name": {
       "_comment": "address_name 的 value 表示地点名称。留空时程序会直接回退到运行时默认地址名称。env_name 表示对应的环境变量名。",
-      "value": "中国科学院控股有限公司",
+      "value": "",
       "env_name": "XIXUNYUN_ADDRESS_NAME"
     },
     "longitude": {
       "_comment": "longitude 的 value 表示明文经度。留空时程序会尝试从签到查询接口返回的 mid_sign_longitude 中补足。env_name 表示对应的环境变量名。",
-      "value": "123.123456",
+      "value": "",
       "env_name": "XIXUNYUN_LONGITUDE"
     },
     "latitude": {
       "_comment": "latitude 的 value 表示明文纬度。留空时程序会尝试从签到查询接口返回的 mid_sign_latitude 中补足。env_name 表示对应的环境变量名。",
-      "value": "12.123456",
+      "value": "",
       "env_name": "XIXUNYUN_LATITUDE"
     },
     "coordinate_jitter": {
@@ -217,7 +217,7 @@
         "device_key": {
           "_comment": "device_key 表示 Bark 设备标识。这里允许固定填写，也允许从环境变量读取。",
           "source": "value",
-          "value": "ITZysHDpHXBH1TGFEuIB0Woz",
+          "value": "",
           "env_name": "XIXUNYUN_PUSH_DEVICE_KEY"
         },
         "title": {
@@ -265,7 +265,7 @@
     },
     "api_key": {
       "_comment": "api_key 的 value 表示接口密钥（Bearer Token）。留空时读取环境变量 OPENAI_API_KEY。env_name 表示对应的环境变量名。",
-      "value": "sk-ExampleReplaceWithYourKey",
+      "value": "",
       "env_name": "OPENAI_API_KEY"
     },
     "model": {
@@ -311,7 +311,7 @@
         "remark": "0"
       },
       {
-        "_comment": "示例：每天 21:00 下班签到（学校 2186 实测 8=下班）。",
+        "_comment": "示例：每天 21:00 下班签到（实测 8=下班）。",
         "name": "下班签到",
         "enabled": true,
         "time": "21:00",
