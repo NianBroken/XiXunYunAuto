@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 # 习讯云本地 Web 管理界面（本地运行版）。
 # 只监听本机（默认 127.0.0.1:8787），用于可视化管理：
-#   - 账号登录信息（学校、账号、密码、地址、经纬度）
-#   - 签到信息（签到类型 / remark）
-#   - 接口参数、推送配置、AI 报告默认参数
-#   - 每日任务时间表（几点签到上班/下班、几点发日报/周报、AI 主题等）
+#   - 账号与签到（学校、账号、密码、地址、经纬度、默认签到类型）
+#   - 推送配置与 AI 报告默认参数（日/周/月报主题分别设置）
+#   - 每日任务时间表（几点签到上班/下班、几点发日报/周报/月报、AI 主题等）
 #   - 快捷操作：保存配置、测试推送、状态查询、查看调度器执行记录
 #
 # 启动方式：
@@ -259,7 +258,7 @@ def save_editable_config(config_path: str, payload: dict) -> None:
 # ---------------------------------------------------------------------------
 
 class WebUiHandler(BaseHTTPRequestHandler):
-    server_version = "XiXunYunWebUI/1.0"
+    server_version = "XiXunYunWebUI/1.1"
 
     def log_message(self, format: str, *args: object) -> None:
         # 控制台只保留精简日志，避免每个请求刷屏。
@@ -367,195 +366,416 @@ INDEX_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>习讯云管理台</title>
 <style>
-  :root { --bg:#f5f6fa; --card:#fff; --line:#e3e5ee; --brand:#3b6ef6; --ok:#1a9e5c; --err:#d93025; --muted:#7a7f8f; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:#23262f; font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif; }
-  .top { position:sticky; top:0; z-index:9; background:#fff; border-bottom:1px solid var(--line);
-         padding:12px 20px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
-  .top h1 { font-size:17px; margin:0 12px 0 0; }
-  .path { color:var(--muted); font-size:12px; word-break:break-all; flex:1; min-width:200px; }
-  .wrap { max-width:1080px; margin:18px auto 60px; padding:0 16px; display:grid; gap:16px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
-  .card h2 { font-size:15px; margin:0 0 12px; display:flex; align-items:center; gap:8px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px 14px; }
-  label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:#3d4152; }
-  input[type=text], input[type=password], input[type=number], input[type=time], select {
-    padding:7px 9px; border:1px solid var(--line); border-radius:7px; font-size:13px; background:#fbfcff; width:100%;
+  :root{
+    --bg:#f3f5fb; --card:#ffffff; --line:#e6eaf5; --line-strong:#d8deee;
+    --ink:#242a3d; --ink-2:#5a6178; --muted:#8b93ab;
+    --brand:#4f6df5; --brand-2:#6f8cff; --brand-soft:#eef2ff;
+    --ok:#18a058; --ok-soft:#e6f7ee; --err:#d93838; --err-soft:#fdecec;
+    --violet:#7a5af8; --violet-soft:#f1ecff; --cyan:#0e9ec7; --cyan-soft:#e5f7fd;
+    --shadow:0 8px 28px rgba(36,42,61,.07);
+    --radius:16px;
   }
-  input:focus, select:focus { outline:2px solid #cdd9ff; border-color:var(--brand); }
-  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-  button { border:0; border-radius:8px; padding:8px 16px; font-size:13px; cursor:pointer; background:var(--brand); color:#fff; }
-  button.secondary { background:#eceffb; color:#2f3a63; }
-  button.danger { background:#fdecec; color:var(--err); }
-  button:disabled { opacity:.55; cursor:not-allowed; }
-  .muted { color:var(--muted); font-size:12px; }
-  .task { border:1px dashed var(--line); border-radius:9px; padding:12px; margin-bottom:10px; background:#fafbff; }
-  .task .row.head { justify-content:space-between; margin-bottom:8px; }
-  .task .row.head strong { font-size:13px; }
-  .days { display:flex; gap:8px; flex-wrap:wrap; font-size:12px; }
-  .days label { flex-direction:row; align-items:center; gap:4px; }
-  pre.out { background:#0f1220; color:#d7e0ff; padding:12px; border-radius:8px; max-height:420px; overflow:auto;
-            font-size:12px; white-space:pre-wrap; word-break:break-all; }
-  .toast { padding:8px 14px; border-radius:8px; font-size:13px; display:none; }
-  .toast.ok { display:block; background:#e7f7ee; color:var(--ok); }
-  .toast.err { display:block; background:#fdecec; color:var(--err); }
-  details summary { cursor:pointer; color:var(--muted); font-size:12px; }
-  .hint { color:var(--muted); font-size:12px; margin-top:4px; }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;color:var(--ink);
+    font:14px/1.65 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    background:
+      radial-gradient(1100px 520px at 8% -12%, #e6ecff 0%, transparent 55%),
+      radial-gradient(900px 480px at 108% -6%, #f3eaff 0%, transparent 55%),
+      var(--bg);
+    -webkit-font-smoothing:antialiased;
+  }
+
+  /* ---------- 顶栏 ---------- */
+  .topbar{
+    position:sticky;top:0;z-index:20;
+    display:flex;align-items:center;gap:16px;flex-wrap:wrap;
+    padding:14px 26px;
+    background:rgba(255,255,255,.86);
+    backdrop-filter:saturate(1.6) blur(14px);
+    border-bottom:1px solid var(--line);
+  }
+  .brand{display:flex;align-items:center;gap:12px;min-width:260px}
+  .logo{
+    width:40px;height:40px;border-radius:12px;display:grid;place-items:center;
+    color:#fff;font-size:19px;font-weight:700;
+    background:linear-gradient(135deg,var(--brand),var(--violet));
+    box-shadow:0 6px 16px rgba(79,109,245,.35);
+  }
+  .brand h1{margin:0;font-size:16px;letter-spacing:.3px}
+  .brand .sub{color:var(--muted);font-size:12px;margin-top:1px;word-break:break-all;max-width:52vw}
+  .top-actions{margin-left:auto;display:flex;gap:10px;align-items:center}
+
+  /* ---------- 布局 ---------- */
+  .wrap{max-width:1080px;margin:22px auto 72px;padding:0 18px;display:grid;gap:18px}
+
+  /* ---------- 卡片 ---------- */
+  .card{
+    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:20px 22px;box-shadow:var(--shadow);
+    animation:rise .35s ease both;
+  }
+  @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .card-head{display:flex;gap:12px;align-items:flex-start;margin-bottom:16px}
+  .card-head .ico{
+    width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex:none;
+  }
+  .ico svg{width:19px;height:19px}
+  .ico-blue{background:var(--brand-soft);color:var(--brand)}
+  .ico-violet{background:var(--violet-soft);color:var(--violet)}
+  .ico-cyan{background:var(--cyan-soft);color:var(--cyan)}
+  .ico-amber{background:#fff4e0;color:#d97a10}
+  .ico-rose{background:var(--err-soft);color:var(--err)}
+  .card-head h2{margin:0;font-size:15px;line-height:1.4}
+  .card-head .desc{margin:2px 0 0;color:var(--muted);font-size:12px}
+
+  /* ---------- 表单 ---------- */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(236px,1fr));gap:12px 14px}
+  .field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--ink-2)}
+  .field>span.t{font-weight:600;color:var(--ink);font-size:12.5px}
+  .field>span.t em{font-style:normal;color:var(--muted);font-weight:400;margin-left:6px}
+  input[type=text],input[type=password],input[type=number],input[type=time],select{
+    width:100%;padding:9px 12px;font-size:13px;color:var(--ink);
+    background:#f8f9fd;border:1px solid var(--line-strong);border-radius:10px;
+    transition:border-color .15s,box-shadow .15s,background .15s;appearance:none;
+  }
+  input:hover,select:hover{border-color:#c6cfe8}
+  input:focus,select:focus{
+    outline:none;background:#fff;border-color:var(--brand);
+    box-shadow:0 0 0 3px rgba(79,109,245,.14);
+  }
+  select{
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b93ab' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 12px center;padding-right:34px;
+  }
+
+  .field-inline{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:9px 12px;background:#f8f9fd;border:1px solid var(--line-strong);
+    border-radius:10px;font-size:13px;color:var(--ink-2);font-weight:600;
+  }
+
+  /* ---------- 开关 ---------- */
+  .switch{position:relative;display:inline-block;width:42px;height:24px;flex:none;cursor:pointer}
+  .switch input{position:absolute;opacity:0;width:0;height:0}
+  .switch i{
+    position:absolute;inset:0;border-radius:999px;background:#d5dbeb;transition:.2s;
+  }
+  .switch i::after{
+    content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;
+    background:#fff;box-shadow:0 1px 4px rgba(20,30,60,.28);transition:.2s;
+  }
+  .switch input:checked+i{background:linear-gradient(135deg,var(--brand),var(--brand-2))}
+  .switch input:checked+i::after{transform:translateX(18px)}
+
+  /* ---------- 按钮 ---------- */
+  .btn{
+    border:0;border-radius:10px;padding:9px 18px;font-size:13px;font-weight:600;
+    color:#fff;cursor:pointer;letter-spacing:.2px;
+    background:linear-gradient(135deg,var(--brand),var(--brand-2));
+    box-shadow:0 6px 16px rgba(79,109,245,.28);
+    transition:transform .12s,box-shadow .12s,opacity .12s;
+  }
+  .btn:hover{transform:translateY(-1px);box-shadow:0 9px 20px rgba(79,109,245,.34)}
+  .btn:active{transform:translateY(0)}
+  .btn:disabled{opacity:.55;cursor:not-allowed;transform:none}
+  .btn.ghost{
+    background:#fff;color:var(--ink-2);border:1px solid var(--line-strong);box-shadow:none;
+  }
+  .btn.ghost:hover{border-color:var(--brand);color:var(--brand);box-shadow:0 4px 12px rgba(79,109,245,.12)}
+  .btn.danger{background:var(--err-soft);color:var(--err);box-shadow:none}
+  .btn.danger:hover{background:#fbdcdc}
+  .icon-btn{
+    width:32px;height:32px;padding:0;border-radius:9px;border:1px solid var(--line-strong);
+    background:#fff;color:var(--muted);font-size:14px;line-height:1;cursor:pointer;transition:.15s;
+  }
+  .icon-btn:hover{color:var(--err);border-color:#f2b9b9;background:var(--err-soft)}
+
+  /* ---------- 提示 ---------- */
+  .hint{color:var(--muted);font-size:12px;margin-top:10px;line-height:1.7}
+  .hint b{color:var(--ink-2)}
+  .callout{
+    margin-top:12px;padding:10px 14px;border-radius:12px;font-size:12.5px;line-height:1.7;
+    background:linear-gradient(135deg,#f2f5ff,#f7f3ff);border:1px solid #e4e9fb;color:#4a5378;
+  }
+  .callout b{color:var(--brand)}
+
+  /* ---------- 时间表 ---------- */
+  .schedule-bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+  .chip{
+    display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;
+    background:var(--brand-soft);color:var(--brand);font-size:12px;font-weight:600;
+  }
+  .task{
+    border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:12px;
+    background:linear-gradient(180deg,#fcfdff, #f8faff);
+    transition:border-color .15s,box-shadow .15s;
+  }
+  .task:hover{border-color:#d3dcf5;box-shadow:0 6px 18px rgba(36,42,61,.06)}
+  .task-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .task-badge{
+    flex:none;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.4px;
+  }
+  .badge-sign{background:var(--brand-soft);color:var(--brand)}
+  .badge-report{background:var(--violet-soft);color:var(--violet)}
+  .task-name{
+    flex:1;min-width:140px;border:1px solid transparent;background:transparent;font-weight:700;font-size:13.5px;
+    padding:6px 10px;border-radius:9px;
+  }
+  .task-name:hover{border-color:var(--line-strong);background:#fff}
+  .task-name:focus{background:#fff}
+
+  .panel{border-radius:12px;padding:12px 14px 14px;margin-top:10px}
+  .panel .panel-title{font-size:12px;font-weight:700;margin:0 0 8px;letter-spacing:.3px}
+  .panel-sign{background:linear-gradient(135deg,#f2f5ff,#f7f9ff);border:1px solid #e3e9fb}
+  .panel-sign .panel-title{color:var(--brand)}
+  .panel-report{background:linear-gradient(135deg,#f6f3ff,#faf8ff);border:1px solid #e9e3fb}
+  .panel-report .panel-title{color:var(--violet)}
+
+  .days{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:12px}
+  .days .label{font-size:12px;color:var(--muted);margin-right:2px}
+  .day-pill{position:relative;display:inline-block}
+  .day-pill input{position:absolute;opacity:0;pointer-events:none}
+  .day-pill span{
+    display:inline-block;padding:4px 12px;border-radius:999px;font-size:12px;cursor:pointer;
+    background:#fff;border:1px solid var(--line-strong);color:var(--ink-2);transition:.15s;user-select:none;
+  }
+  .day-pill span:hover{border-color:var(--brand);color:var(--brand)}
+  .day-pill input:checked+span{
+    background:linear-gradient(135deg,var(--brand),var(--brand-2));
+    border-color:transparent;color:#fff;box-shadow:0 4px 10px rgba(79,109,245,.3);
+  }
+  .empty{
+    text-align:center;color:var(--muted);font-size:13px;padding:26px 10px;
+    border:1.5px dashed var(--line-strong);border-radius:14px;background:#fbfcff;
+  }
+
+  /* ---------- 输出控制台 ---------- */
+  .console{margin-top:14px;border-radius:13px;overflow:hidden;border:1px solid #1d2544;background:#12172b}
+  .console .bar{display:flex;gap:6px;align-items:center;padding:9px 14px;background:#0d1120}
+  .console .bar i{width:10px;height:10px;border-radius:50%}
+  .console .bar i:nth-child(1){background:#ff5f57}
+  .console .bar i:nth-child(2){background:#febc2e}
+  .console .bar i:nth-child(3){background:#28c840}
+  .console .bar span{margin-left:8px;color:#5b6a99;font-size:11px;letter-spacing:.5px}
+  .console pre{
+    margin:0;padding:13px 15px;max-height:400px;overflow:auto;
+    color:#c9d4ff;font:12px/1.7 Consolas,"JetBrains Mono",monospace;
+    white-space:pre-wrap;word-break:break-all;
+  }
+
+  /* ---------- 高级折叠 ---------- */
+  details.advanced{border:1px solid var(--line);border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow);overflow:hidden}
+  details.advanced summary{
+    list-style:none;cursor:pointer;padding:16px 22px;font-size:13px;font-weight:600;color:var(--ink-2);
+    display:flex;align-items:center;gap:10px;user-select:none;
+  }
+  details.advanced summary::-webkit-details-marker{display:none}
+  details.advanced summary .chev{transition:.2s;color:var(--muted);font-size:12px}
+  details.advanced[open] summary .chev{transform:rotate(90deg)}
+  details.advanced .body{padding:0 22px 20px}
+
+  /* ---------- Toast ---------- */
+  .toast{
+    position:fixed;top:74px;right:26px;z-index:50;max-width:380px;
+    padding:12px 18px;border-radius:12px;font-size:13px;font-weight:600;
+    box-shadow:0 14px 34px rgba(20,30,60,.18);
+    opacity:0;transform:translateY(-10px) scale(.98);pointer-events:none;transition:.25s;
+  }
+  .toast.show{opacity:1;transform:none}
+  .toast.ok{background:#10321f;color:#b7f0cd;border:1px solid #1c5233}
+  .toast.err{background:#3a1417;color:#ffc9c9;border:1px solid #6b2327}
+
+  @media (max-width:640px){
+    .topbar{padding:12px 16px}
+    .wrap{padding:0 12px;margin-top:16px}
+    .card{padding:16px 14px}
+    .brand .sub{max-width:100%}
+  }
 </style>
 </head>
 <body>
-<div class="top">
-  <h1>习讯云管理台</h1>
-  <div class="path" id="configPath">配置加载中……</div>
-  <button id="btnSave" onclick="saveConfig()">保存配置</button>
-  <span class="toast" id="toast"></span>
-</div>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">习</span>
+    <div>
+      <h1>习讯云管理台</h1>
+      <div class="sub" id="configPath">配置加载中……</div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button class="btn ghost" onclick="loadConfig()">↻ 刷新</button>
+    <button class="btn" id="btnSave" onclick="saveConfig()">保存配置</button>
+  </div>
+</header>
 
 <div class="wrap">
 
-  <div class="card">
-    <h2>账号登录信息</h2>
-    <div class="grid">
-      <label>学校 ID（优先于学校名称）<input type="text" id="acc_school_id"></label>
-      <label>账号<input type="text" id="acc_account"></label>
-      <label>密码<input type="password" id="acc_password"></label>
-      <label>签到地址（留空自动获取）<input type="text" id="acc_address"></label>
-      <label>地点名称<input type="text" id="acc_address_name"></label>
-      <label>经度<input type="text" id="acc_longitude"></label>
-      <label>纬度<input type="text" id="acc_latitude"></label>
+  <section class="card">
+    <div class="card-head">
+      <span class="ico ico-blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+      <div>
+        <h2>账号与签到</h2>
+        <p class="desc">登录信息、签到地点与默认签到类型。时间表任务会按各自配置覆盖这里的默认类型。</p>
+      </div>
     </div>
-  </div>
-
-  <div class="card">
-    <h2>签到信息</h2>
     <div class="grid">
-      <label>签到类型（如 上班 / 下班）<input type="text" id="sign_target_type"></label>
-      <label>签到类型值 remark（留空自动匹配）<input type="text" id="sign_remark"></label>
+      <label class="field"><span class="t">学校 ID</span><input type="text" id="acc_school_id" placeholder="优先于学校名称"></label>
+      <label class="field"><span class="t">账号</span><input type="text" id="acc_account"></label>
+      <label class="field"><span class="t">密码</span><input type="password" id="acc_password"></label>
+      <label class="field"><span class="t">签到地址 <em>留空自动获取</em></span><input type="text" id="acc_address"></label>
+      <label class="field"><span class="t">地点名称</span><input type="text" id="acc_address_name"></label>
+      <label class="field"><span class="t">经度</span><input type="text" id="acc_longitude"></label>
+      <label class="field"><span class="t">纬度</span><input type="text" id="acc_latitude"></label>
+      <label class="field"><span class="t">默认签到类型</span><input type="text" id="sign_target_type" placeholder="上班 / 下班"></label>
+      <label class="field"><span class="t">默认签到值 remark <em>留空自动匹配</em></span><input type="text" id="sign_remark" placeholder="0 / 8…"></label>
     </div>
-    <div class="hint">已在你的学校（2186）实测：0=上班、8=下班、2=假期。时间表中的任务会按各自的类型覆盖这里。</div>
-  </div>
+    <div class="callout">实测学校 2186:<b>0 = 上班</b>、<b>8 = 下班</b>、2 = 假期。「默认签到类型」用于手动运行 <b>python main.py</b> 时的签到；时间表里的任务各自带类型，互不影响。</div>
+  </section>
 
-  <div class="card">
-    <h2>推送与报告</h2>
+  <section class="card">
+    <div class="card-head">
+      <span class="ico ico-violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
+      <div>
+        <h2>推送与报告</h2>
+        <p class="desc">手机推送（Bark）与 AI 实习报告默认参数；日报 / 周报 / 月报的主题可以分别设置。</p>
+      </div>
+    </div>
     <div class="grid">
-      <label>启用推送<select id="ntf_enabled"><option value="false">关闭</option><option value="true">开启</option></select></label>
-      <label>重复签到也推送<select id="ntf_force_push"><option value="false">否</option><option value="true">是</option></select></label>
-      <label>推送地址<input type="text" id="ntf_push_url"></label>
-      <label>Bark device_key<input type="text" id="ntf_device_key"></label>
-      <label>通知分组<input type="text" id="ntf_group"></label>
-      <label>Gemini API Key（留空用离线模板）<input type="password" id="rep_api_key"></label>
-      <label>Gemini 模型<input type="text" id="rep_model"></label>
-      <label>默认岗位角色<input type="text" id="rep_role"></label>
-      <label>日报主题<input type="text" id="rep_theme_day" placeholder="日报单独设置的主题"></label>
-      <label>周报主题<input type="text" id="rep_theme_week" placeholder="周报单独设置的主题"></label>
-      <label>月报主题<input type="text" id="rep_theme_month" placeholder="月报单独设置的主题"></label>
-      <label>生成方式<select id="rep_generator">
+      <div class="field-inline"><span>启用推送</span><label class="switch"><input type="checkbox" id="ntf_enabled"><i></i></label></div>
+      <div class="field-inline"><span>重复签到也推送</span><label class="switch"><input type="checkbox" id="ntf_force_push"><i></i></label></div>
+      <label class="field"><span class="t">推送地址</span><input type="text" id="ntf_push_url"></label>
+      <label class="field"><span class="t">Bark device_key</span><input type="text" id="ntf_device_key"></label>
+      <label class="field"><span class="t">通知分组</span><input type="text" id="ntf_group"></label>
+      <label class="field"><span class="t">Gemini API Key <em>留空用离线模板</em></span><input type="password" id="rep_api_key"></label>
+      <label class="field"><span class="t">Gemini 模型</span><input type="text" id="rep_model"></label>
+      <label class="field"><span class="t">默认岗位角色</span><input type="text" id="rep_role"></label>
+      <label class="field"><span class="t">日报主题</span><input type="text" id="rep_theme_day" placeholder="日报单独设置的主题"></label>
+      <label class="field"><span class="t">周报主题</span><input type="text" id="rep_theme_week" placeholder="周报单独设置的主题"></label>
+      <label class="field"><span class="t">月报主题</span><input type="text" id="rep_theme_month" placeholder="月报单独设置的主题"></label>
+      <label class="field"><span class="t">生成方式</span><select id="rep_generator">
         <option value="auto">auto（有 Key 用 AI）</option>
         <option value="gemini">gemini</option>
         <option value="template">template（离线模板）</option>
       </select></label>
     </div>
-  </div>
+  </section>
 
-  <div class="card">
-    <h2>每日任务时间表</h2>
-    <div class="row" style="margin-bottom:10px">
-      <label style="flex-direction:row;align-items:center;gap:6px">总开关
-        <select id="sch_enabled"><option value="true">启用</option><option value="false">停用</option></select>
-      </label>
-      <label style="flex-direction:row;align-items:center;gap:6px">补跑窗口(分钟)
-        <input type="number" id="sch_catchup" min="0" style="width:90px">
-      </label>
-      <button class="secondary" onclick="addTask()">＋ 添加任务</button>
+  <section class="card">
+    <div class="card-head">
+      <span class="ico ico-cyan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+      <div>
+        <h2>每日任务时间表</h2>
+        <p class="desc">到点签到（上班 / 下班 / 其他类型）或提交 AI 报告（日报 / 周报 / 月报）。</p>
+      </div>
+    </div>
+    <div class="schedule-bar">
+      <div class="field-inline" style="padding:6px 12px"><span>总开关</span><label class="switch"><input type="checkbox" id="sch_enabled"><i></i></label></div>
+      <label class="field" style="max-width:170px"><span class="t">补跑窗口（分钟）</span><input type="number" id="sch_catchup" min="0"></label>
+      <span class="chip" id="taskCount">共 0 个任务</span>
+      <button class="btn ghost" onclick="addTask()">＋ 添加任务</button>
     </div>
     <div id="tasks"></div>
-    <div class="hint">时间表由 scheduler.py 执行：<b>daemon</b> 常驻到点触发，或 cron 每分钟执行 <b>python scheduler.py once</b>；也可手动补跑 <b>python scheduler.py run --task "任务名"</b>。</div>
-  </div>
+    <div class="hint">时间表由 <b>scheduler.py</b> 执行：<b>daemon</b> 常驻到点触发，或 cron 每分钟执行 <b>python scheduler.py once</b>；也可手动补跑 <b>python scheduler.py run --task "任务名"</b>。</div>
+  </section>
 
-  <div class="card">
-    <h2>快捷操作</h2>
-    <div class="row">
-      <button class="secondary" onclick="testPush()">测试推送</button>
-      <button class="secondary" onclick="queryStatus()">状态查询（不签到）</button>
-      <button class="secondary" onclick="loadState()">查看调度器执行记录</button>
-    </div>
-    <pre class="out" id="opOut" style="margin-top:12px">（操作输出显示在这里）</pre>
-  </div>
-
-  <div class="card">
-    <details>
-      <summary>高级：接口参数（模拟真实客户端，一般无需修改）</summary>
-      <div class="grid" style="margin-top:10px">
-        <label>接口版本号<input type="text" id="api_app_version"></label>
-        <label>平台标识<input type="text" id="api_platform"></label>
-        <label>系统版本<input type="text" id="api_system_version"></label>
-        <label>设备型号<input type="text" id="api_device_model"></label>
-        <label>设备 UUID<input type="text" id="api_uuid"></label>
-        <label>推送注册 ID<input type="text" id="api_registration_id"></label>
-        <label>自定义 User-Agent<input type="text" id="api_user_agent"></label>
-        <label>TLS 指纹模板<input type="text" id="api_tls_impersonate"></label>
+  <section class="card">
+    <div class="card-head">
+      <span class="ico ico-amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
+      <div>
+        <h2>快捷操作</h2>
+        <p class="desc">测试推送、查询签到状态（只读，不签到）、查看调度器执行记录。</p>
       </div>
-    </details>
-  </div>
+    </div>
+    <div class="row" style="display:flex;gap:10px;flex-wrap:wrap">
+      <button class="btn ghost" onclick="testPush()">📮 测试推送</button>
+      <button class="btn ghost" onclick="queryStatus()">🔍 状态查询</button>
+      <button class="btn ghost" onclick="loadState()">📋 调度记录</button>
+    </div>
+    <div class="console">
+      <div class="bar"><i></i><i></i><i></i><span>操作输出</span></div>
+      <pre id="opOut">（操作输出显示在这里）</pre>
+    </div>
+  </section>
+
+  <details class="advanced">
+    <summary><span class="chev">▸</span>高级：接口参数（模拟真实客户端，来自 HAR，一般无需修改）</summary>
+    <div class="body">
+      <div class="grid">
+        <label class="field"><span class="t">接口版本号</span><input type="text" id="api_app_version"></label>
+        <label class="field"><span class="t">平台标识</span><input type="text" id="api_platform"></label>
+        <label class="field"><span class="t">系统版本</span><input type="text" id="api_system_version"></label>
+        <label class="field"><span class="t">设备型号</span><input type="text" id="api_device_model"></label>
+        <label class="field"><span class="t">设备 UUID</span><input type="text" id="api_uuid"></label>
+        <label class="field"><span class="t">推送注册 ID</span><input type="text" id="api_registration_id"></label>
+        <label class="field"><span class="t">自定义 User-Agent</span><input type="text" id="api_user_agent"></label>
+        <label class="field"><span class="t">TLS 指纹模板</span><input type="text" id="api_tls_impersonate"></label>
+      </div>
+    </div>
+  </details>
 
 </div>
 
 <template id="taskTpl">
   <div class="task">
-    <div class="row head">
-      <strong class="t-title">任务</strong>
-      <span>
-        <label style="display:inline-flex;flex-direction:row;align-items:center;gap:4px">启用
-          <input type="checkbox" class="t-enabled" checked>
-        </label>
-        <button class="danger" onclick="this.closest('.task').remove()">删除</button>
-      </span>
+    <div class="task-head">
+      <span class="task-badge badge-sign">签到</span>
+      <input type="text" class="t-name task-name" placeholder="任务名称（唯一，用于补跑与去重）">
+      <label class="switch" title="启用/停用"><input type="checkbox" class="t-enabled" checked><i></i></label>
+      <button class="icon-btn" title="删除任务" onclick="this.closest('.task').remove(); updateTaskCount();">✕</button>
     </div>
+
     <div class="grid">
-      <label>任务名称<input type="text" class="t-name"></label>
-      <label>执行时间<input type="time" class="t-time"></label>
-      <label>动作<select class="t-action">
+      <label class="field"><span class="t">执行时间</span><input type="time" class="t-time"></label>
+      <label class="field"><span class="t">动作</span><select class="t-action">
         <option value="sign">签到</option>
         <option value="report">报告</option>
       </select></label>
-      <label>每月执行日（0=不限，-1=月末，月报用）<input type="number" class="t-month-day" min="-1" max="31" value="0"></label>
+      <label class="field"><span class="t">每月执行日 <em>0=不限，-1=月末</em></span><input type="number" class="t-month-day" min="-1" max="31" value="0"></label>
     </div>
-    <div class="days" style="margin-top:8px">
-      执行日（不勾选=每天）：
-      <label><input type="checkbox" class="t-day" value="1">周一</label>
-      <label><input type="checkbox" class="t-day" value="2">周二</label>
-      <label><input type="checkbox" class="t-day" value="3">周三</label>
-      <label><input type="checkbox" class="t-day" value="4">周四</label>
-      <label><input type="checkbox" class="t-day" value="5">周五</label>
-      <label><input type="checkbox" class="t-day" value="6">周六</label>
-      <label><input type="checkbox" class="t-day" value="7">周日</label>
+
+    <div class="days">
+      <span class="label">执行日（不勾选 = 每天）：</span>
+      <label class="day-pill"><input type="checkbox" class="t-day" value="1"><span>周一</span></label>
+      <label class="day-pill"><input type="checkbox" class="t-day" value="2"><span>周二</span></label>
+      <label class="day-pill"><input type="checkbox" class="t-day" value="3"><span>周三</span></label>
+      <label class="day-pill"><input type="checkbox" class="t-day" value="4"><span>周四</span></label>
+      <label class="day-pill"><input type="checkbox" class="t-day" value="5"><span>周五</span></label>
+      <label class="day-pill"><input type="checkbox" class="t-day" value="6"><span>周六</span></label>
+      <label class="day-pill"><input type="checkbox" class="t-day" value="7"><span>周日</span></label>
     </div>
-    <div class="grid t-sign-fields" style="margin-top:8px">
-      <label>签到类型（上班/下班…）<input type="text" class="t-sign-type"></label>
-      <label>签到值 remark（可留空）<input type="text" class="t-remark"></label>
+
+    <div class="panel panel-sign t-sign-fields">
+      <p class="panel-title">签到设置</p>
+      <div class="grid">
+        <label class="field"><span class="t">签到类型</span><input type="text" class="t-sign-type" placeholder="上班 / 下班…"></label>
+        <label class="field"><span class="t">签到值 remark <em>可留空自动匹配</em></span><input type="text" class="t-remark" placeholder="0 / 8…"></label>
+      </div>
     </div>
-    <div class="grid t-report-fields" style="margin-top:8px">
-      <label>报告类型<select class="t-business">
-        <option value="day">日报</option>
-        <option value="week">周报</option>
-        <option value="month">月报</option>
-      </select></label>
-      <label>AI 主题<input type="text" class="t-theme" placeholder="例如：物流管理系统后端开发"></label>
-      <label>岗位角色<input type="text" class="t-role"></label>
-      <label>第几个月<input type="number" class="t-month" min="1" value="1"></label>
-      <label>图片附件路径（可留空）<input type="text" class="t-image"></label>
-      <label>生成方式<select class="t-generator">
-        <option value="auto">auto</option>
-        <option value="gemini">gemini</option>
-        <option value="template">template</option>
-      </select></label>
-      <label>内容文件（可留空）<input type="text" class="t-content-file"></label>
-      <label style="flex-direction:row;align-items:center;gap:6px">只生成不提交
-        <input type="checkbox" class="t-dryrun">
-      </label>
-      <label style="flex-direction:row;align-items:center;gap:6px">参考历史报告（日报←前几日日报 / 周报←本周日报 / 月报←本月日+周报）
-        <input type="checkbox" class="t-reference">
-      </label>
+
+    <div class="panel panel-report t-report-fields">
+      <p class="panel-title">报告设置</p>
+      <div class="grid">
+        <label class="field"><span class="t">报告类型</span><select class="t-business">
+          <option value="day">日报</option>
+          <option value="week">周报</option>
+          <option value="month">月报</option>
+        </select></label>
+        <label class="field"><span class="t">AI 主题</span><input type="text" class="t-theme" placeholder="例如：物流管理系统后端开发"></label>
+        <label class="field"><span class="t">岗位角色</span><input type="text" class="t-role" placeholder="留空用全局默认"></label>
+        <label class="field"><span class="t">第几个月</span><input type="number" class="t-month" min="1" value="1"></label>
+        <label class="field"><span class="t">图片附件路径 <em>可留空</em></span><input type="text" class="t-image"></label>
+        <label class="field"><span class="t">生成方式</span><select class="t-generator">
+          <option value="auto">auto</option>
+          <option value="gemini">gemini</option>
+          <option value="template">template</option>
+        </select></label>
+        <label class="field"><span class="t">内容文件 <em>可留空</em></span><input type="text" class="t-content-file"></label>
+        <div class="field-inline"><span>只生成不提交</span><label class="switch"><input type="checkbox" class="t-dryrun"><i></i></label></div>
+        <div class="field-inline" style="grid-column:1/-1"><span>参考历史报告（日报←前几日日报 / 周报←本周日报 / 月报←本月日+周报）</span><label class="switch"><input type="checkbox" class="t-reference"><i></i></label></div>
+      </div>
     </div>
   </div>
 </template>
@@ -563,11 +783,12 @@ INDEX_HTML = r"""<!doctype html>
 <script>
 const $ = id => document.getElementById(id);
 
-function toast(text, ok=true){
-  const el = $('toast');
+function toast(text, ok = true){
+  const el = $('toast') || (() => { const t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); return t; })();
   el.textContent = text;
-  el.className = 'toast ' + (ok ? 'ok' : 'err');
-  setTimeout(()=>{ el.className = 'toast'; }, 5000);
+  el.className = 'toast show ' + (ok ? 'ok' : 'err');
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.className = 'toast'; }, 4200);
 }
 
 function setOut(text){ $('opOut').textContent = text || '（无输出）'; }
@@ -593,12 +814,17 @@ function applyConfigToForm(cfg){
   for (const [id, value] of Object.entries(map)) {
     if ($(id)) $(id).value = value ?? '';
   }
-  $('ntf_enabled').value = String(!!cfg.notification.enabled);
-  $('ntf_force_push').value = String(!!cfg.notification.force_push);
+  $('ntf_enabled').checked = !!cfg.notification.enabled;
+  $('ntf_force_push').checked = !!cfg.notification.force_push;
   $('rep_generator').value = cfg.report.generator || 'auto';
-  $('sch_enabled').value = String(!!cfg.schedule.enabled);
+  $('sch_enabled').checked = !!cfg.schedule.enabled;
   $('sch_catchup').value = cfg.schedule.catch_up_minutes ?? 30;
   renderTasks(cfg.schedule.tasks || []);
+}
+
+function updateTaskCount(){
+  const count = document.querySelectorAll('#tasks .task').length;
+  $('taskCount').textContent = '共 ' + count + ' 个任务';
 }
 
 function renderTasks(tasks){
@@ -607,18 +833,18 @@ function renderTasks(tasks){
   tasks.forEach(task => container.appendChild(buildTaskCard(task)));
   if (!tasks.length) {
     const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = '暂无任务，点击「＋ 添加任务」开始配置。';
+    empty.className = 'empty';
+    empty.textContent = '暂无任务,点击「＋ 添加任务」开始配置。';
     container.appendChild(empty);
   }
+  updateTaskCount();
 }
 
 function buildTaskCard(task){
   const node = $('taskTpl').content.firstElementChild.cloneNode(true);
   const q = sel => node.querySelector(sel);
+  const badge = q('.task-badge');
   q('.t-name').value = task.name || '';
-  q('.t-title').textContent = task.name || '新任务';
-  q('.t-name').addEventListener('input', e => { q('.t-title').textContent = e.target.value || '新任务'; });
   q('.t-time').value = task.time || '07:00';
   q('.t-month-day').value = task.month_day ?? 0;
   q('.t-action').value = task.action || 'sign';
@@ -641,6 +867,8 @@ function buildTaskCard(task){
     const isSign = q('.t-action').value === 'sign';
     q('.t-sign-fields').style.display = isSign ? '' : 'none';
     q('.t-report-fields').style.display = isSign ? 'none' : '';
+    badge.textContent = isSign ? '签到' : '报告';
+    badge.className = 'task-badge ' + (isSign ? 'badge-sign' : 'badge-report');
   };
   q('.t-action').addEventListener('change', toggle);
   toggle();
@@ -649,9 +877,10 @@ function buildTaskCard(task){
 
 function addTask(){
   const container = $('tasks');
-  const empty = container.querySelector('.muted');
+  const empty = container.querySelector('.empty');
   if (empty) empty.remove();
   container.appendChild(buildTaskCard({time:'22:00', action:'report', business_type:'day'}));
+  updateTaskCount();
 }
 
 function collectTasks(){
@@ -696,8 +925,8 @@ function collectConfig(){
       tls_impersonate: $('api_tls_impersonate').value,
     },
     notification: {
-      enabled: $('ntf_enabled').value === 'true',
-      force_push: $('ntf_force_push').value === 'true',
+      enabled: $('ntf_enabled').checked,
+      force_push: $('ntf_force_push').checked,
       push_url: $('ntf_push_url').value,
       device_key: $('ntf_device_key').value,
       group: $('ntf_group').value,
@@ -710,7 +939,7 @@ function collectConfig(){
       generator: $('rep_generator').value,
     },
     schedule: {
-      enabled: $('sch_enabled').value === 'true',
+      enabled: $('sch_enabled').checked,
       catch_up_minutes: parseInt($('sch_catchup').value || '30', 10),
       tasks: collectTasks(),
     },
@@ -728,14 +957,16 @@ async function loadConfig(){
 
 async function saveConfig(){
   const btn = $('btnSave');
+  const originalText = btn.textContent;
   btn.disabled = true;
+  btn.textContent = '保存中…';
   try {
     const res = await fetch('/api/config', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(collectConfig()) });
     const data = await res.json();
     if (data.ok) { toast(data.message || '已保存'); await loadConfig(); }
     else { toast(data.error || '保存失败', false); }
   } catch (err) { toast('保存失败: ' + err, false); }
-  finally { btn.disabled = false; }
+  finally { btn.disabled = false; btn.textContent = originalText; }
 }
 
 async function postOp(url, runningText){
