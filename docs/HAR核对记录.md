@@ -28,7 +28,7 @@
 | signin_rsa 查询参数 | `platform/school_id/from/token/version` | 未发送（token 原在表单里） | 补齐 |
 | signin_rsa 表单 | `address/address_name/change_sign_resource/city/from/latitude/longitude/origin_latitude/origin_longitude/platform/province/remark/school_id/sign_type/token/version` | `token/address/address_name/longitude/latitude/remark` | 逐字段补齐；新增省市提取与坐标明文格式化 |
 | 经纬度加密 | 128 字节 RSA 密文（Base64 172 字符） | 公钥 + PKCS#1 v1.5 | 核对通过：与 `xixunyunsign`、`xixunyun-b`、`xixunyun-sign` 三个独立项目共用同一公钥 |
-| `remark` 取值 | 抓包为 `8` | 由 `mark_list` 的 `key` 动态匹配 | 保留动态匹配，新增 `sign.remark` 手动指定兜底（参考项目约定 `0`=上班、`2`=放假） |
+| `remark` 取值 | 抓包为 `8` | 由 `mark_list` 的 `key` 动态匹配 | 保留动态匹配,新增 `sign.remark` 手动指定兜底;实测学校 2186 的 mark_list: **0=上班、8=下班**、2=假期、3=请假、14=休息 |
 | `sign_type` | `0` | 未发送 | 固定发送 `0`（对齐 HAR） |
 | TLS 指纹 | iOS 客户端（NSURLSession） | `chrome124` | 默认改为 `safari_ios`，可用 `api.tls_impersonate` 覆盖 |
 
@@ -57,6 +57,16 @@
 
 > 注意：多个项目中出现过 `platform=android` 与 `platform=2` 的写法差异。
 > 本项目按 HAR（iOS）默认 `platform=1`，如遇安卓端限制可通过 `api.platform` 切换实测。
+
+## 附：账号实测验证（2026-10-07）
+
+使用按 HAR 填写的 `config/config.json` 运行 `query_status.py`（只读，不发起签到）：
+
+- 登录成功：账号 `240105252`（学校 2186，班级 24托育2），连续签到 38 天；
+- 当日已签到：最近一条签到记录为 `2026-10-07 21:04:35`，与 HAR 抓包时间完全对应，
+  说明 HAR 中 `remark=8`（下班）的签到请求已成功；
+- `mid_sign_*` 签到资源：`山东省临沂市莒南县…G9区`（118.854597 / 35.177217），
+  可作为地址留空时的自动兜底值。
 
 ## 五、AI 报告（周报/月报）流程来源
 
