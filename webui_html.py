@@ -134,6 +134,8 @@ INDEX_HTML = r"""<!doctype html>
     padding:0 11px;background:var(--card);border:1px solid var(--border);
     border-radius:var(--radius-sm);font-size:13px;color:var(--text-2);
   }
+  /* 与"标签在上、控件在下"的字段混排时，底部对齐到输入框行 */
+  .grid > .field-inline{align-self:end}
   .school-meta{font-size:12px;color:var(--text-3);line-height:1.6}
   .school-meta b{color:var(--text-2);font-weight:500}
 
@@ -340,7 +342,10 @@ INDEX_HTML = r"""<!doctype html>
       <label class="field"><span class="t">地点名称</span><input type="text" id="acc_address_name"></label>
       <label class="field"><span class="t">经度</span><input type="text" id="acc_longitude"></label>
       <label class="field"><span class="t">纬度</span><input type="text" id="acc_latitude"></label>
-      <div class="field-inline"><span>经纬度随机微小偏移（±约3米）</span><label class="switch"><input type="checkbox" id="acc_coord_jitter"><i></i></label></div>
+      <div class="field">
+        <span class="t">经纬度随机微小偏移 <em>±约3米</em></span>
+        <div class="field-inline"><span>每次签到坐标略有不同</span><label class="switch"><input type="checkbox" id="acc_coord_jitter"><i></i></label></div>
+      </div>
       <label class="field"><span class="t">默认签到类型 <em>用于手动运行 python main.py</em></span><select id="sign_target_type"></select></label>
       <div class="school-meta" id="schoolPickHint" style="grid-column:1/-1"></div>
     </div>

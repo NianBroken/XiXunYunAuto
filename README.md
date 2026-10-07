@@ -197,6 +197,21 @@ python webui.py --port 9000    # 自定义端口
 并提供「测试推送」「状态查询」「查看调度器执行记录」按钮。
 只监听本机回环地址（配置里包含账号密码，请勿暴露到公网）。
 
+## Debian 部署（安装 / 更新 / 卸载）
+
+```bash
+# 1. 打包（任意电脑，默认包含当前配置）
+python packaging/build_package.py
+
+# 2. 传到 Debian 服务器
+tar xzf dist/xixunyun-*.tar.gz && cd xixunyun-*
+sudo bash deploy.sh install     # 安装 → 生成 xxy 命令 + systemd 单元
+sudo bash deploy.sh update      # 更新（保留配置）
+sudo bash deploy.sh uninstall   # 卸载（保留配置；--purge 连配置一起删）
+```
+
+详见 [docs/Debian部署.md](./docs/Debian部署.md)。
+
 ## 推送服务
 
 默认使用 [Bark](https://bark.day.app/#/tutorial) 推送服务。
