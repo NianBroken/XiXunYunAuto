@@ -288,7 +288,17 @@ def load_config(
         is_github_actions,
         source_map,
     )
-    sign = SignConfig(target_type=sign_target_type, remark=sign_remark)
+    # slot 表示时段守卫（morning / evening），留空表示不启用。
+    sign_slot = _resolve_value(
+        sign_section,
+        secret_overrides,
+        ["sign", "slot"],
+        is_github_actions,
+        source_map,
+    )
+    sign = SignConfig(
+        target_type=sign_target_type, remark=sign_remark, slot=sign_slot
+    )
 
     # api 区块保存模拟真实客户端调用接口时使用的参数。
     # 这些字段默认值全部来自 HAR 中真实客户端的抓包结果。

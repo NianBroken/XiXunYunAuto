@@ -89,6 +89,11 @@
       "_comment": "remark 的 value 表示手动指定的签到类型值。填写后程序跳过 mark_list 匹配，直接使用该值作为签到请求中的 remark；参考项目中常见约定为 0=上班、2=放假。留空表示仍按 target_type 匹配。env_name 表示对应的环境变量名。",
       "value": "",
       "env_name": "XIXUNYUN_SIGN_REMARK"
+    },
+    "slot": {
+      "_comment": "slot 的 value 表示签到时段守卫：morning=每天第一次签到（上班），evening=每天第二次签到（下班），留空=不启用。启用后：同一时段今天已签到、或当前时间不在窗口（morning 06:00-12:00 / evening 18:00-24:00）时会自动跳过，避免定时任务被延迟或重跑造成重复签到。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_SIGN_SLOT"
     }
   },
   "api": {

@@ -76,6 +76,49 @@ def jitter_coordinate(value: str) -> str:
     return f"{base + offset:.6f}"
 
 
+# 签到时段守卫的时间窗口（小时，左闭右开）。
+# morning = 每天第一次签到（上班），evening = 每天第二次签到（下班）。
+SIGN_SLOT_WINDOWS = {"morning": (6, 12), "evening": (18, 24)}
+
+
+def evaluate_slot_guard(
+    slot: str,
+    recent_sign_times: list[str],
+    today_text: str,
+    now_hour: int,
+) -> tuple[bool, str]:
+    # 时段守卫（可选，sign.slot 配置）：
+    #   1) 当前时间不在该时段窗口内 → 跳过（避免定时任务被延迟后在不该签到的时间补签）；
+    #   2) 今天该时段已经有签到记录 → 跳过（避免同一时段重复签到）。
+    # 返回 (是否跳过, 跳过原因)。
+    normalized = str(slot or "").strip().lower()
+    if normalized not in SIGN_SLOT_WINDOWS:
+        return False, ""
+    start_hour, end_hour = SIGN_SLOT_WINDOWS[normalized]
+    if not (start_hour <= now_hour < end_hour):
+        return True, (
+            f"当前时间 {now_hour:02d} 点不在「{normalized}」签到窗口 "
+            f"（{start_hour:02d}:00-{end_hour:02d}:00），跳过本次签到"
+        )
+    for item in recent_sign_times:
+        text = str(item).strip()
+        if not text.startswith(today_text):
+            continue
+        try:
+            hour = int(text[11:13])
+        except (ValueError, IndexError):
+            continue
+        if normalized == "morning" and hour < 12:
+            return True, (
+                f"今天 {hour:02d} 点已有签到记录，上班时段已签到，跳过重复签到"
+            )
+        if normalized == "evening" and hour >= 12:
+            return True, (
+                f"今天 {hour:02d} 点已有签到记录，下班时段已签到，跳过重复签到"
+            )
+    return False, ""
+
+
 def main(config_overrides: dict[str, str] | None = None) -> int:
     # 主入口统一负责申请和回收本次运行用到的资源，避免异常路径留下未处理状态。
     # config_overrides 供调度器在任务级覆盖签到类型等参数，普通运行传空即可。
@@ -210,6 +253,21 @@ def main(config_overrides: dict[str, str] | None = None) -> int:
         snapshot.continuous_sign_in = str(
             initial_query_details["continuous_sign_in"]
         )
+
+        # 时段守卫（可选）：防止定时任务被延迟/重跑时在同一时段重复签到。
+        skip_sign, skip_reason = evaluate_slot_guard(
+            config.sign.slot,
+            initial_query_details["recent_sign_times"],
+            snapshot.today_text,
+            now_in_timezone(config.runtime.timezone_name).hour,
+        )
+        if skip_sign:
+            logger.info("时段守卫", skip_reason)
+            snapshot.final_status = "repeated"
+            snapshot.final_title = DEFAULT_TITLES["repeated"]
+            snapshot.reason = skip_reason
+            # 直接结束本次运行：不发起签到、不发送通知。
+            return 0
 
         # 发起签到前会先整理最终提交参数，包括地址、经纬度和签到类型。
         sign_payload = prepare_sign_payload(
@@ -435,6 +493,7 @@ def build_config_source_lines(
         "account.coordinate_jitter",
         "sign.target_type",
         "sign.remark",
+        "sign.slot",
         "api.app_version",
         "api.platform",
         "api.from_source",
@@ -496,6 +555,7 @@ def describe_source_key(source_key: str) -> str:
         "account.coordinate_jitter": "经纬度随机偏移",
         "sign.target_type": "目标签到类型",
         "sign.remark": "签到类型值(remark)",
+        "sign.slot": "签到时段守卫",
         "api.app_version": "接口版本号",
         "api.platform": "平台标识",
         "api.from_source": "来源标识",

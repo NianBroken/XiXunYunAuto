@@ -239,6 +239,9 @@ sudo bash deploy.sh uninstall   # 卸载（保留配置；--purge 连配置一�
   | `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | AI 报告接口（可选） |
 
 - 手动触发：`Actions` → `XiXunYunSignin` → `Run workflow`；
+- **时段守卫（默认启用）**：同一时段今天已签到、或当前时间不在窗口内
+  （上班 06:00-12:00 / 下班 18:00-24:00）时自动跳过，避免定时任务被 GitHub 延迟或手动重跑造成**重复签到**；
+  手动运行勾选 `force=true` 可跳过守卫强制签到；
 - 一键发布代码并把本地配置写入 Secrets：
 
   ```bash

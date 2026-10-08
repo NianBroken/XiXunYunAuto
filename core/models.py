@@ -71,6 +71,9 @@ class SignConfig:
     target_type: str
     # remark 表示手动指定的签到类型值。填写后直接跳过 mark_list 匹配过程。
     remark: str
+    # slot 表示签到时段守卫：morning=每天第一次签到（上班），evening=每天第二次签到（下班），
+    # 留空表示不启用守卫。启用后：同一时段今天已签到、或当前时间不在窗口内时会跳过签到。
+    slot: str
 
 
 @dataclass(slots=True)
