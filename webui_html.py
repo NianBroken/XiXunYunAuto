@@ -457,7 +457,8 @@ INDEX_HTML = r"""<!doctype html>
     </div>
 
     <div class="grid">
-      <label class="field"><span class="t">执行时间</span><input type="time" class="t-time"></label>
+      <label class="field"><span class="t">执行时间 <em>未填随机窗时生效</em></span><input type="time" class="t-time"></label>
+      <label class="field"><span class="t">随机时间段 <em>如 07:00-09:00，留空=固定时间</em></span><input type="text" class="t-window" placeholder="07:00-09:00"></label>
       <label class="field"><span class="t">动作</span><select class="t-action">
         <option value="sign">签到</option>
         <option value="report">报告</option>
@@ -740,6 +741,7 @@ function buildTaskCard(task){
   const badge = q('.task-badge');
   q('.t-name').value = task.name || '';
   q('.t-time').value = task.time || '07:00';
+  q('.t-window').value = task.window || '';
   q('.t-month-day').value = task.month_day ?? 0;
   q('.t-action').value = task.action || 'sign';
   q('.t-enabled').checked = task.enabled !== false;
@@ -783,6 +785,7 @@ function collectTasks(){
       name: q('.t-name').value.trim(),
       enabled: q('.t-enabled').checked,
       time: q('.t-time').value || '07:00',
+      window: q('.t-window').value.trim(),
       weekday: Array.from(node.querySelectorAll('.t-day:checked')).map(cb => parseInt(cb.value, 10)),
       month_day: parseInt(q('.t-month-day').value || '0', 10),
       action: q('.t-action').value,

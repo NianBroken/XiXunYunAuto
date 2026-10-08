@@ -805,6 +805,24 @@ def _parse_schedule_config(section: dict[str, Any]) -> ScheduleConfig:
     )
 
 
+def _normalize_hhmm(value: str, field_prefix: str, field_name: str) -> str:
+    # 统一把 HH:MM 文本规范化成两位补零格式，非法时抛出配置错误。
+    match = re.match(r"^(\d{1,2}):(\d{2})$", str(value).strip())
+    if not match:
+        raise ConfigError(f"{field_prefix}.{field_name} 必须形如 07:00")
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    if hour > 23 or minute > 59:
+        raise ConfigError(f"{field_prefix}.{field_name} 不是合法时间")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _hhmm_to_minutes(value: str) -> int:
+    # HH:MM 转成当天分钟数，便于比较与随机取点。
+    hour, minute = value.split(":")
+    return int(hour) * 60 + int(minute)
+
+
 def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
     # 单个任务解析：时间格式、星期集合、动作类型和报告参数都在这里完成校验与规整。
     field_prefix = f"schedule.tasks[{index}]"
@@ -813,15 +831,28 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
 
     name = str(raw_task.get("name", "")).strip() or f"任务{index + 1}"
 
+    # window 表示随机签到时间窗（HH:MM-HH:MM）；提供后 time 可以省略。
+    window_start = ""
+    window_end = ""
+    raw_window = str(raw_task.get("window", "")).strip()
+    if raw_window:
+        window_match = re.match(
+            r"^(\d{1,2}:\d{2})\s*[-~至]\s*(\d{1,2}:\d{2})$", raw_window
+        )
+        if not window_match:
+            raise ConfigError(f"{field_prefix}.window 必须形如 07:00-09:00")
+        window_start = _normalize_hhmm(
+            window_match.group(1), field_prefix, "window"
+        )
+        window_end = _normalize_hhmm(window_match.group(2), field_prefix, "window")
+        if _hhmm_to_minutes(window_start) >= _hhmm_to_minutes(window_end):
+            raise ConfigError(f"{field_prefix}.window 的结束时间必须晚于开始时间")
+
     time_text = str(raw_task.get("time", "")).strip()
-    time_match = re.match(r"^(\d{1,2}):(\d{2})$", time_text)
-    if not time_match:
-        raise ConfigError(f"{field_prefix}.time 必须形如 07:00")
-    hour = int(time_match.group(1))
-    minute = int(time_match.group(2))
-    if hour > 23 or minute > 59:
-        raise ConfigError(f"{field_prefix}.time 不是合法时间")
-    normalized_time = f"{hour:02d}:{minute:02d}"
+    if not time_text and window_start:
+        # 有随机窗口但没填固定时间时，用窗口开始时间作为回退值。
+        time_text = window_start
+    normalized_time = _normalize_hhmm(time_text, field_prefix, "time")
 
     raw_weekday = raw_task.get("weekday", [])
     if raw_weekday in (None, ""):
@@ -882,6 +913,8 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
         name=name,
         enabled=enabled_value,
         time_text=normalized_time,
+        window_start=window_start,
+        window_end=window_end,
         weekday=weekday,
         month_day=month_day,
         action=action,

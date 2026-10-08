@@ -112,6 +112,10 @@ class ScheduleTaskConfig:
     enabled: bool
     # time_text 表示执行时间，格式 HH:MM。
     time_text: str
+    # window_start / window_end 表示随机签到时间窗（HH:MM）。两者都有时，
+    # 当天会在窗口内随机挑一个时间执行一次（每天只随机一次并固定），time_text 仅作回退。
+    window_start: str
+    window_end: str
     # weekday 表示允许执行的星期集合（1=周一 ... 7=周日），空列表表示每天。
     weekday: list[int]
     # month_day 表示每月执行日：0=不限制，-1=当月最后一天，1-31=几号（超出当月天数时按最后一天执行）。

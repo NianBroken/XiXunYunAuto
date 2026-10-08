@@ -20,6 +20,7 @@ import argparse
 import calendar
 import json
 import os
+import random
 import sys
 import time
 from datetime import datetime, timedelta
@@ -86,15 +87,16 @@ def state_path_for(config_path: str) -> Path:
 
 def load_state(state_path: Path) -> dict:
     if not state_path.exists():
-        return {"done": {}, "last": {}}
+        return {"done": {}, "last": {}, "planned": {}}
     try:
         parsed = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"done": {}, "last": {}}
+        return {"done": {}, "last": {}, "planned": {}}
     if not isinstance(parsed, dict):
-        return {"done": {}, "last": {}}
+        return {"done": {}, "last": {}, "planned": {}}
     parsed.setdefault("done", {})
     parsed.setdefault("last", {})
+    parsed.setdefault("planned", {})
     return parsed
 
 
@@ -113,7 +115,52 @@ def scheduled_datetime(now: datetime, time_text: str) -> datetime:
     return now.replace(hour=int(hour_text), minute=int(minute_text), second=0, microsecond=0)
 
 
-def is_due(task, now: datetime, catch_up_minutes: int, state: dict) -> bool:  # type: ignore[no-untyped-def]
+def _hhmm_to_minutes(value: str) -> int:
+    hour, minute = value.split(":")
+    return int(hour) * 60 + int(minute)
+
+
+def matches_day(task, now: datetime) -> bool:  # type: ignore[no-untyped-def]
+    # 任务今天是否在可执行范围内：启用 + 星期匹配 + 每月日期匹配。
+    if not task.enabled:
+        return False
+    if task.weekday and now.isoweekday() not in task.weekday:
+        return False
+    if task.month_day != 0:
+        days_in_month = calendar.monthrange(now.year, now.month)[1]
+        if task.month_day == -1:
+            target_day = days_in_month
+        else:
+            target_day = min(task.month_day, days_in_month)
+        if now.day != target_day:
+            return False
+    return True
+
+
+def planned_time_for(task, now: datetime, state: dict, state_path: Path) -> str:  # type: ignore[no-untyped-def]
+    # 随机时间窗：当天第一次评估时在窗口内随机挑一个时间并写入状态文件，
+    # 之后当天固定复用（避免每分钟检查时反复随机、也保证只执行一次）。
+    if not task.window_start or not task.window_end:
+        return task.time_text
+    today = now.strftime("%Y-%m-%d")
+    planned = state.setdefault("planned", {})
+    entry = planned.get(task.name)
+    if isinstance(entry, dict) and entry.get("date") == today and entry.get("time"):
+        return str(entry["time"])
+    start_minutes = _hhmm_to_minutes(task.window_start)
+    end_minutes = _hhmm_to_minutes(task.window_end)
+    chosen = random.randint(start_minutes, max(start_minutes, end_minutes))
+    time_text = f"{chosen // 60:02d}:{chosen % 60:02d}"
+    planned[task.name] = {"date": today, "time": time_text}
+    save_state(state_path, state)
+    log(
+        f"任务「{task.name}」今天随机签到时间：{time_text}"
+        f"（窗口 {task.window_start}-{task.window_end}）"
+    )
+    return time_text
+
+
+def is_due(task, now: datetime, catch_up_minutes: int, state: dict, planned_time: str) -> bool:  # type: ignore[no-untyped-def]
     # 到点判定：启用 + 星期匹配 + 每月日期匹配 + 已过计划时间 + 仍在补跑窗口内 + 今天尚未执行过。
     if not task.enabled:
         return False
@@ -128,7 +175,7 @@ def is_due(task, now: datetime, catch_up_minutes: int, state: dict) -> bool:  # 
             target_day = min(task.month_day, days_in_month)
         if now.day != target_day:
             return False
-    scheduled = scheduled_datetime(now, task.time_text)
+    scheduled = scheduled_datetime(now, planned_time)
     if now < scheduled:
         return False
     if now - scheduled > timedelta(minutes=catch_up_minutes):
@@ -182,7 +229,14 @@ def describe_task(task) -> str:  # type: ignore[no-untyped-def]
         if task.dry_run:
             detail += " [dry-run]"
     status_text = "启用" if task.enabled else "停用"
-    return f"{task.time_text}  {schedule_text:<18} {task.action:<7} {detail}  （{task.name}，{status_text}）"
+    if task.window_start and task.window_end:
+        time_display = f"{task.window_start}-{task.window_end}随机"
+    else:
+        time_display = task.time_text
+    return (
+        f"{time_display:<16} {schedule_text:<18} {task.action:<7} {detail}"
+        f"  （{task.name}，{status_text}）"
+    )
 
 
 def build_sign_overrides(task) -> dict[str, str]:  # type: ignore[no-untyped-def]
@@ -240,7 +294,10 @@ def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
     state = load_state(state_path)
     executed = 0
     for task in schedule.tasks:
-        if not is_due(task, moment, schedule.catch_up_minutes, state):
+        if not matches_day(task, moment):
+            continue
+        planned_time = planned_time_for(task, moment, state, state_path)
+        if not is_due(task, moment, schedule.catch_up_minutes, state, planned_time):
             continue
         result_code = execute_task(task, config_path, dry_run)
         if not dry_run:
@@ -265,9 +322,16 @@ def command_list(config_path: str) -> int:
         return 0
     state = load_state(state_path_for(config_path))
     today = moment.strftime("%Y-%m-%d")
+    planned = state.get("planned", {})
     for task in schedule.tasks:
-        done_text = "（今日已执行）" if state.get("done", {}).get(task.name) == today else ""
-        print("  " + describe_task(task) + done_text)
+        marks: list[str] = []
+        if state.get("done", {}).get(task.name) == today:
+            marks.append("今日已执行")
+        entry = planned.get(task.name)
+        if isinstance(entry, dict) and entry.get("date") == today:
+            marks.append(f"今日随机 {entry.get('time')}")
+        suffix = f"（{'，'.join(marks)}）" if marks else ""
+        print("  " + describe_task(task) + suffix)
     return 0
 
 

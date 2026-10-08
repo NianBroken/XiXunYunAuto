@@ -47,7 +47,7 @@ jobs:
   signin:
     name: Run Auto Signin
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 150
 
     steps:
       - name: Checkout Repository
@@ -68,6 +68,25 @@ jobs:
       # 再由下面的环境变量 / Secrets 补值。
       - name: Prepare Config
         run: cp config/config.template.json config/config.json
+
+      # 窗口内随机签到：在 0~RANDOM_MAX_MINUTES 分钟内随机等待后再签到，
+      # 避免每天都在同一分钟留下过于规律的记录。
+      # 说明：私有仓库的 Actions 分钟数有免费额度（2000 分钟/月），因此默认最多随机 15 分钟；
+      # 想覆盖整段窗口（如上班 07:00-09:00 = 120 分钟）可把下面的值改成 120。
+      - name: Random Delay In Window
+        env:
+          RANDOM_MAX_MINUTES: "15"
+        run: |
+          python - <<'PY'
+          import os
+          import random
+          import time
+
+          limit = int(os.environ.get("RANDOM_MAX_MINUTES", "15"))
+          delay = random.randint(0, limit * 60)
+          print(f"窗口内随机等待 {delay} 秒（上限 {limit} 分钟）")
+          time.sleep(delay)
+          PY
 
       - name: Run Auto Signin
         env:
