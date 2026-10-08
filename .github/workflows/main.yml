@@ -74,10 +74,11 @@ jobs:
           # 定时：21:00（UTC 13:00）那次使用 remark=8（下班），其余使用 remark=0（上班）；
           # 手动运行时使用输入框选择的值。
           XIXUNYUN_SIGN_REMARK: ${{ github.event.schedule == '0 13 * * *' && '8' || github.event.inputs.sign_remark || '0' }}
-          # 时段守卫：morning=每天第一次（上班），evening=每天第二次（下班）。
+          # 时段守卫：morning=每天第一次（上班），evening=每天第二次（下班），off=不启用。
           # 同一时段今天已签到、或当前时间不在窗口内会自动跳过，避免定时延迟/重跑导致重复签到；
-          # 手动运行勾选 force=true 可跳过守卫。
-          XIXUNYUN_SIGN_SLOT: ${{ github.event.inputs.force == 'true' && '' || (github.event.schedule == '0 13 * * *' && 'evening' || 'morning') }}
+          # 手动运行时按选择的签到类型推导时段（0→morning，8→evening）；
+          # 勾选 force=true 时传 off，跳过守卫强制签到。
+          XIXUNYUN_SIGN_SLOT: ${{ (github.event.inputs.force == 'true') && 'off' || ((github.event.schedule == '0 13 * * *') && 'evening' || ((github.event.inputs.sign_remark == '8') && 'evening' || 'morning')) }}
           XIXUNYUN_FORCE_PUSH: ${{ github.event.inputs.force_push_message || 'false' }}
 
           # 账号与签到地点（Repository Secrets）
