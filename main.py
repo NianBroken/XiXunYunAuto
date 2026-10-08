@@ -86,24 +86,39 @@ def evaluate_slot_guard(
     recent_sign_times: list[str],
     today_text: str,
     now_hour: int,
+    daily_limit: int = 0,
 ) -> tuple[bool, str]:
     # 时段守卫（可选，sign.slot 配置）：
-    #   1) 当前时间不在该时段窗口内 → 跳过（避免定时任务被延迟后在不该签到的时间补签）；
-    #   2) 今天该时段已经有签到记录 → 跳过（避免同一时段重复签到）。
+    #   1) 今天签到次数已达每日上限（服务端超过会返回 64032）→ 跳过；
+    #   2) 当前时间不在该时段窗口内 → 跳过（避免定时任务被延迟后在不该签到的时间补签）；
+    #   3) 今天该时段已经有签到记录 → 跳过（避免同一时段重复签到）。
     # 返回 (是否跳过, 跳过原因)。
     normalized = str(slot or "").strip().lower()
     if normalized not in SIGN_SLOT_WINDOWS:
         return False, ""
+    today_items: list[str] = []
+    for item in recent_sign_times:
+        text = str(item).strip()
+        if text.startswith(today_text):
+            today_items.append(text)
+
+    # 1) 每日次数上限（与签到类型无关，由服务端统一限制）
+    if daily_limit > 0 and len(today_items) >= daily_limit:
+        return True, (
+            f"今天已有 {len(today_items)} 次签到记录，达到每日上限 {daily_limit} 次，"
+            "跳过本次签到（避免占满名额导致另一时段无法签到）"
+        )
+
+    # 2) 时间窗口
     start_hour, end_hour = SIGN_SLOT_WINDOWS[normalized]
     if not (start_hour <= now_hour < end_hour):
         return True, (
             f"当前时间 {now_hour:02d} 点不在「{normalized}」签到窗口 "
             f"（{start_hour:02d}:00-{end_hour:02d}:00），跳过本次签到"
         )
-    for item in recent_sign_times:
-        text = str(item).strip()
-        if not text.startswith(today_text):
-            continue
+
+    # 3) 该时段今天是否已有记录
+    for text in today_items:
         try:
             hour = int(text[11:13])
         except (ValueError, IndexError):
@@ -254,12 +269,13 @@ def main(config_overrides: dict[str, str] | None = None) -> int:
             initial_query_details["continuous_sign_in"]
         )
 
-        # 时段守卫（可选）：防止定时任务被延迟/重跑时在同一时段重复签到。
+        # 时段守卫（可选）：防止定时任务被延迟/重跑时重复签到或占满每日名额。
         skip_sign, skip_reason = evaluate_slot_guard(
             config.sign.slot,
             initial_query_details["recent_sign_times"],
             snapshot.today_text,
             now_in_timezone(config.runtime.timezone_name).hour,
+            daily_limit=config.sign.daily_limit,
         )
         if skip_sign:
             logger.info("时段守卫", skip_reason)
@@ -494,6 +510,7 @@ def build_config_source_lines(
         "sign.target_type",
         "sign.remark",
         "sign.slot",
+        "sign.daily_limit",
         "api.app_version",
         "api.platform",
         "api.from_source",
@@ -556,6 +573,7 @@ def describe_source_key(source_key: str) -> str:
         "sign.target_type": "目标签到类型",
         "sign.remark": "签到类型值(remark)",
         "sign.slot": "签到时段守卫",
+        "sign.daily_limit": "每日签到次数上限",
         "api.app_version": "接口版本号",
         "api.platform": "平台标识",
         "api.from_source": "来源标识",

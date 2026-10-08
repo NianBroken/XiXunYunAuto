@@ -74,6 +74,9 @@ class SignConfig:
     # slot 表示签到时段守卫：morning=每天第一次签到（上班），evening=每天第二次签到（下班），
     # 留空表示不启用守卫。启用后：同一时段今天已签到、或当前时间不在窗口内时会跳过签到。
     slot: str
+    # daily_limit 表示每天签到次数上限（服务端超过会返回 64032「今日签到次数已满」），
+    # 0 表示不做上限判断。默认 2。
+    daily_limit: int
 
 
 @dataclass(slots=True)

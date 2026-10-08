@@ -94,6 +94,11 @@
       "_comment": "slot 的 value 表示签到时段守卫：morning=每天第一次签到（上班），evening=每天第二次签到（下班），留空=不启用。启用后：同一时段今天已签到、或当前时间不在窗口（morning 06:00-12:00 / evening 18:00-24:00）时会自动跳过，避免定时任务被延迟或重跑造成重复签到。env_name 表示对应的环境变量名。",
       "value": "",
       "env_name": "XIXUNYUN_SIGN_SLOT"
+    },
+    "daily_limit": {
+      "_comment": "daily_limit 的 value 表示每天签到次数上限（服务端超过会返回 64032「今日签到次数已满」），留空默认 2，0 表示不做上限判断。守卫开启时，达到上限会跳过，避免占满名额导致另一时段无法签到。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_SIGN_DAILY_LIMIT"
     }
   },
   "api": {

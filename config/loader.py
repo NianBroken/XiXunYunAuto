@@ -35,6 +35,8 @@ DEFAULT_RETRY_ATTEMPTS = 3
 DEFAULT_RETRY_INTERVAL_SECONDS = 5
 DEFAULT_SIGN_SUBMIT_DELAY_SECONDS = 3
 DEFAULT_TARGET_SIGN_TYPE = "上班"
+# 每天签到次数上限默认值（学校实测超过会被服务端以 64032 拒绝）。
+DEFAULT_SIGN_DAILY_LIMIT = 2
 # api 区块的默认值与 ProxyPin10-7_21_04_55.har 中真实客户端保持一致。
 DEFAULT_APP_VERSION = "4.6.76"
 DEFAULT_API_PLATFORM = "1"
@@ -296,8 +298,29 @@ def load_config(
         is_github_actions,
         source_map,
     )
+    # daily_limit 表示每天签到次数上限，留空默认 2，0 表示不限制。
+    daily_limit_text = _resolve_value(
+        sign_section,
+        secret_overrides,
+        ["sign", "daily_limit"],
+        is_github_actions,
+        source_map,
+    )
+    daily_limit = DEFAULT_SIGN_DAILY_LIMIT
+    if daily_limit_text:
+        try:
+            daily_limit = int(daily_limit_text)
+        except ValueError as exc:
+            raise ConfigError("sign.daily_limit 必须是整数（0 表示不限制）") from exc
+        if daily_limit < 0:
+            raise ConfigError("sign.daily_limit 不能为负数（0 表示不限制）")
+    else:
+        source_map["sign.daily_limit"] = "default"
     sign = SignConfig(
-        target_type=sign_target_type, remark=sign_remark, slot=sign_slot
+        target_type=sign_target_type,
+        remark=sign_remark,
+        slot=sign_slot,
+        daily_limit=daily_limit,
     )
 
     # api 区块保存模拟真实客户端调用接口时使用的参数。
