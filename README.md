@@ -223,7 +223,11 @@ sudo bash deploy.sh uninstall   # 卸载（保留配置；--purge 连配置一�
 
 详见 [docs/Debian部署.md](./docs/Debian部署.md)。
 
-## GitHub Actions 云端运行
+## GitHub Actions 云端运行（已停用）
+
+> **当前状态：已关停。** 工作流已被禁用（`disabled_manually`），且文件里不再保留任何定时触发，
+> 云端不会再自动签到。日常签到请使用本地 / Debian 运行（见上文）。
+> 如需恢复云端：取消 `.github/workflows/main.yml` 里 `schedule` 的注释，并在 GitHub 上 Enable workflow。
 
 仓库内置工作流 `.github/workflows/main.yml`，每天北京时间 **7:00（上班，remark=0）** 与
 **21:00（下班，remark=8）** 自动签到；支持在 Actions 页面手动触发并选择类型。

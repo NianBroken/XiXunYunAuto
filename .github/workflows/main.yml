@@ -9,9 +9,11 @@ name: XiXunYunSignin
 run-name: ${{ github.workflow }} ${{ github.sha }}
 
 on:
-  schedule:
-    - cron: "0 23 * * *"
-    - cron: "0 13 * * *"
+  # 已按要求关停云端自动打卡：不保留任何定时触发，工作流本身也已禁用（disabled_manually）。
+  # 如需恢复云端：取消下面的 schedule 注释，并在 GitHub 上 Enable workflow。
+  # schedule:
+  #   - cron: "0 23 * * *"   # 北京时间 07:00（上班）
+  #   - cron: "0 13 * * *"   # 北京时间 21:00（下班）
 
   workflow_dispatch:
     inputs:
