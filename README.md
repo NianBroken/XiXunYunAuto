@@ -211,14 +211,15 @@ python webui.py --port 9000    # 自定义端口
 ## Debian 部署（安装 / 更新 / 卸载）
 
 ```bash
-# 1. 打包（任意电脑，默认包含当前配置）
+# 1. 打包（任意电脑，默认同时生成 zip 与 tar.gz）
 python packaging/build_package.py
 
 # 2. 传到 Debian 服务器
-tar xzf dist/xixunyun-*.tar.gz && cd xixunyun-*
-sudo bash deploy.sh install     # 安装 → 生成 xxy 命令 + systemd 单元
-sudo bash deploy.sh update      # 更新（保留配置）
+unzip dist/xixunyun-*.zip && cd xixunyun-*    # 或 tar xzf dist/xixunyun-*.tar.gz
+sudo bash deploy.sh install     # 安装 → 自动启用自动签到（systemd 服务，或 cron）
+sudo bash deploy.sh update      # 更新（保留配置，并补齐自动触发）
 sudo bash deploy.sh uninstall   # 卸载（保留配置；--purge 连配置一起删）
+xxy doctor                      # 诊断「为什么没有自动签到」
 ```
 
 详见 [docs/Debian部署.md](./docs/Debian部署.md)。

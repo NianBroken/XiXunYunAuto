@@ -2,20 +2,39 @@
 # 这样可以保证消息正文、控制台日志和 Summary 使用完全一致的时间规则。
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 
 DEFAULT_TIMEZONE_NAME = "Asia/Shanghai"
 # 统一默认到上海时区，保证本地运行和 GitHub Actions 的日期判断基线一致。
 
+# 精简 Debian 镜像可能没有安装 tzdata（/usr/share/zoneinfo 不存在），
+# 此时 zoneinfo 取不到任何时区数据。这里为常用时区准备固定偏移兜底，
+# 避免调度器每轮扫描都因为时区异常而静默失败。
+FIXED_OFFSET_FALLBACKS: dict[str, int] = {
+    "Asia/Shanghai": 8,
+    "Asia/Chongqing": 8,
+    "Asia/Hong_Kong": 8,
+    "Asia/Taipei": 8,
+    "Asia/Singapore": 8,
+    "UTC": 0,
+}
 
-def get_timezone(timezone_name: str) -> ZoneInfo:
-    # 时区名称无效时统一回退到上海时区，保证程序仍然能够继续运行。
-    try:
-        return ZoneInfo(timezone_name)
-    except Exception:
-        return ZoneInfo(DEFAULT_TIMEZONE_NAME)
+
+def get_timezone(timezone_name: str) -> tzinfo:
+    # 时区名称无效或系统时区库缺失时，按固定偏移兜底，保证程序仍能继续运行。
+    for candidate in (timezone_name, DEFAULT_TIMEZONE_NAME):
+        if not candidate:
+            continue
+        try:
+            return ZoneInfo(candidate)
+        except Exception:
+            continue
+    offset_hours = FIXED_OFFSET_FALLBACKS.get(
+        (timezone_name or "").strip(), FIXED_OFFSET_FALLBACKS[DEFAULT_TIMEZONE_NAME]
+    )
+    return timezone(timedelta(hours=offset_hours), name="UTC%+d" % offset_hours)
 
 
 def now_in_timezone(timezone_name: str) -> datetime:

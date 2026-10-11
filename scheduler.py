@@ -160,6 +160,34 @@ def planned_time_for(task, now: datetime, state: dict, state_path: Path) -> str:
     return time_text
 
 
+def warn_if_window_missed(
+    task,  # type: ignore[no-untyped-def]
+    now: datetime,
+    planned_time: str,
+    catch_up_minutes: int,
+    state: dict,
+    state_path: Path,
+) -> None:
+    # 到点却没执行时，把「窗口已过」写进日志，方便排查「部署了但没自动签到」。
+    # 每个任务每天最多提示一次，避免常驻模式每轮轮询刷屏。
+    today = now.strftime("%Y-%m-%d")
+    if state.get("done", {}).get(task.name) == today:
+        return
+    warned = state.setdefault("warned", {})
+    if warned.get(task.name) == today:
+        return
+    deadline = scheduled_datetime(now, planned_time) + timedelta(minutes=catch_up_minutes)
+    if now <= deadline:
+        return
+    warned[task.name] = today
+    save_state(state_path, state)
+    log(
+        f"警告: 任务「{task.name}」今天的时间（{planned_time}）已超过补跑窗口"
+        f"（{catch_up_minutes} 分钟），今天不会自动执行；"
+        f'如需补签请执行: scheduler.py run --task "{task.name}"'
+    )
+
+
 def is_due(task, now: datetime, catch_up_minutes: int, state: dict, planned_time: str) -> bool:  # type: ignore[no-untyped-def]
     # 到点判定：启用 + 星期匹配 + 每月日期匹配 + 已过计划时间 + 仍在补跑窗口内 + 今天尚未执行过。
     if not task.enabled:
@@ -298,6 +326,9 @@ def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
             continue
         planned_time = planned_time_for(task, moment, state, state_path)
         if not is_due(task, moment, schedule.catch_up_minutes, state, planned_time):
+            warn_if_window_missed(
+                task, moment, planned_time, schedule.catch_up_minutes, state, state_path
+            )
             continue
         result_code = execute_task(task, config_path, dry_run)
         if not dry_run:
