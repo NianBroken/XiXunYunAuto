@@ -14,8 +14,10 @@
 from __future__ import annotations
 
 import argparse
+import stat
 import sys
 import tarfile
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -44,11 +46,17 @@ EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".har"}
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="打包习讯云自动签到项目为 Debian 安装包（tar.gz）")
+    parser = argparse.ArgumentParser(description="打包习讯云自动签到项目为 Debian 安装包（tar.gz / zip）")
     parser.add_argument(
         "--no-config",
         action="store_true",
         help="不包含 config/config.json（默认包含，包含账号密码，请勿外传分发包）",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["tar.gz", "zip", "both"],
+        default="both",
+        help="产物格式：tar.gz / zip / both（默认两者都生成）",
     )
     parser.add_argument(
         "--output-dir",
@@ -84,6 +92,28 @@ def collect_files(include_config: bool) -> list[Path]:
     return files
 
 
+def build_tar_gz(archive_path: Path, folder_name: str, files: list[Path]) -> None:
+    with tarfile.open(archive_path, "w:gz") as archive:
+        for relative in files:
+            archive.add(REPO_ROOT / relative, arcname=f"{folder_name}/{relative.as_posix()}")
+
+
+def build_zip(archive_path: Path, folder_name: str, files: list[Path]) -> None:
+    # zip 不会保留 Unix 权限位，这里对脚本手动写入 755，解压后即可直接执行。
+    executable_suffixes = {".sh", ".bat"}
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for relative in files:
+            source = REPO_ROOT / relative
+            arcname = f"{folder_name}/{relative.as_posix()}"
+            info = zipfile.ZipInfo.from_file(source, arcname)
+            if relative.suffix.lower() in executable_suffixes:
+                info.external_attr = (stat.S_IFREG | 0o755) << 16
+            else:
+                info.external_attr = (stat.S_IFREG | 0o644) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, source.read_bytes())
+
+
 def main() -> int:
     args = parse_args()
     include_config = not args.no_config
@@ -102,21 +132,27 @@ def main() -> int:
     folder_name = f"xixunyun-{tag}"
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = output_dir / f"{folder_name}.tar.gz"
 
-    with tarfile.open(archive_path, "w:gz") as archive:
-        for relative in files:
-            archive.add(REPO_ROOT / relative, arcname=f"{folder_name}/{relative.as_posix()}")
+    artifacts: list[Path] = []
+    if args.format in {"tar.gz", "both"}:
+        tar_path = output_dir / f"{folder_name}.tar.gz"
+        build_tar_gz(tar_path, folder_name, files)
+        artifacts.append(tar_path)
+    if args.format in {"zip", "both"}:
+        zip_path = output_dir / f"{folder_name}.zip"
+        build_zip(zip_path, folder_name, files)
+        artifacts.append(zip_path)
 
-    size_mb = archive_path.stat().st_size / 1024 / 1024
     print()
-    print(f"打包完成: {archive_path}")
-    print(f"  文件数量: {len(files)}")
-    print(f"  压缩体积: {size_mb:.2f} MB")
+    for artifact in artifacts:
+        size_mb = artifact.stat().st_size / 1024 / 1024
+        print(f"打包完成: {artifact}  （{len(files)} 个文件，{size_mb:.2f} MB）")
     print(f"  是否包含配置: {'是' if include_config else '否'}")
     print()
-    print("传到 Debian 服务器后执行：")
-    print(f"  tar xzf {archive_path.name}")
+    print("传到 Debian 服务器后执行（tar.gz 或 zip 任选一种解压）：")
+    print(f"  tar xzf {folder_name}.tar.gz")
+    print(f"  # 或 zip:  unzip {folder_name}.zip   （Debian 若未装 unzip: apt-get install -y unzip）")
+    print(f"  # 或用 Python 解压 zip:  python3 -m zipfile -e {folder_name}.zip .")
     print(f"  cd {folder_name}")
     print("  sudo bash deploy.sh install")
     return 0

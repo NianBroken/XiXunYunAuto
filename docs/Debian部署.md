@@ -7,14 +7,24 @@
 ```bash
 python packaging/build_package.py              # 默认包含 config/config.json（内含账号密码，勿外传）
 python packaging/build_package.py --no-config  # 不含配置，安装后从模板开始填写
+python packaging/build_package.py --format zip # 只生成 zip（也可 --format tar.gz / both）
 ```
 
-产物位于 `dist/xixunyun-<日期-时间>.tar.gz`。
+产物位于 `dist/`（默认同时生成两种格式）：
+
+| 文件 | 说明 |
+| ---- | ---- |
+| `xixunyun-<日期-时间>.zip` | zip 分发包（Windows 上方便传输、直接双击解压） |
+| `xixunyun-<日期-时间>.tar.gz` | tar.gz 分发包 |
 
 ## 二、安装（在 Debian 上执行）
 
 ```bash
-tar xzf xixunyun-*.tar.gz
+# 解压（zip 或 tar.gz 任选其一）
+unzip xixunyun-*.zip            # Debian 未安装 unzip 时先执行: apt-get install -y unzip
+# 或（无需 unzip）: python3 -m zipfile -e xixunyun-*.zip .
+# 或: tar xzf xixunyun-*.tar.gz
+
 cd xixunyun-*
 sudo bash deploy.sh install
 ```
