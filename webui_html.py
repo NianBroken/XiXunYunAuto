@@ -115,6 +115,7 @@ INDEX_HTML = r"""<!doctype html>
   .field{display:flex;flex-direction:column;gap:6px}
   .field>span.t{font-size:13px;color:var(--text-2);line-height:1.4}
   .field>span.t em{font-style:normal;color:var(--text-3);font-size:12px;margin-left:6px}
+  .field-inline em{font-style:normal;color:var(--text-3);font-size:12px;margin-left:6px}
   input[type=text],input[type=password],input[type=number],input[type=time],select{
     width:100%;height:32px;padding:0 11px;font-size:13px;color:var(--text);
     background:var(--card);border:1px solid var(--border);border-radius:var(--radius-sm);
@@ -391,6 +392,7 @@ INDEX_HTML = r"""<!doctype html>
     </div>
     <div id="tasks"></div>
     <div class="hint">时间表由 <b>scheduler.py</b> 执行：<b>daemon</b> 常驻到点触发，或 cron 每分钟执行 <b>python scheduler.py once</b>；也可手动补跑 <b>python scheduler.py run --task "任务名"</b>。</div>
+    <div class="hint">「周末及节假日不打卡」按国务院放假安排执行（含调休上班日）；已内置 2024–2026 年，新一年安排公布后可在配置同目录的 <b>holidays.json</b> 补充。</div>
   </section>
 
   <section class="card page" id="panel-actions" style="display:none">
@@ -475,6 +477,11 @@ INDEX_HTML = r"""<!doctype html>
       <label class="day-pill"><input type="checkbox" class="t-day" value="5"><span>周五</span></label>
       <label class="day-pill"><input type="checkbox" class="t-day" value="6"><span>周六</span></label>
       <label class="day-pill"><input type="checkbox" class="t-day" value="7"><span>周日</span></label>
+    </div>
+
+    <div class="field-inline" style="margin-top:12px">
+      <span>周末及节假日不打卡 <em>按国务院放假安排，调休上班日照常打卡</em></span>
+      <label class="switch" title="开启后周末与法定节假日不执行"><input type="checkbox" class="t-skip-holidays" checked><i></i></label>
     </div>
 
     <div class="panel panel-sign t-sign-fields">
@@ -754,6 +761,7 @@ function buildTaskCard(task){
   q('.t-content-file').value = task.content_file || '';
   q('.t-dryrun').checked = !!task.dry_run;
   q('.t-reference').checked = !!task.reference_history;
+  q('.t-skip-holidays').checked = task.skip_holidays !== false;
   const days = new Set((task.weekday || []).map(String));
   node.querySelectorAll('.t-day').forEach(cb => { cb.checked = days.has(cb.value); });
 
@@ -773,7 +781,7 @@ function addTask(){
   const container = $('tasks');
   const empty = container.querySelector('.empty');
   if (empty) empty.remove();
-  container.appendChild(buildTaskCard({time:'22:00', action:'report', business_type:'day'}));
+  container.appendChild(buildTaskCard({time:'22:00', action:'report', business_type:'day', skip_holidays:true}));
   updateTaskCount();
 }
 
@@ -784,6 +792,7 @@ function collectTasks(){
     return {
       name: q('.t-name').value.trim(),
       enabled: q('.t-enabled').checked,
+      skip_holidays: q('.t-skip-holidays').checked,
       time: q('.t-time').value || '07:00',
       window: q('.t-window').value.trim(),
       weekday: Array.from(node.querySelectorAll('.t-day:checked')).map(cb => parseInt(cb.value, 10)),

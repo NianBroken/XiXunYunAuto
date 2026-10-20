@@ -118,6 +118,9 @@ class ScheduleTaskConfig:
     window_end: str
     # weekday 表示允许执行的星期集合（1=周一 ... 7=周日），空列表表示每天。
     weekday: list[int]
+    # skip_holidays 表示周末与法定节假日不执行（默认开启）：
+    # 按国务院放假安排跳过周末/法定假日，但调休上班日照常执行。
+    skip_holidays: bool
     # month_day 表示每月执行日：0=不限制，-1=当月最后一天，1-31=几号（超出当月天数时按最后一天执行）。
     month_day: int
     # action 表示任务动作：sign 发起签到，report 提交实习报告。

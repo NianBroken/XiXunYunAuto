@@ -305,7 +305,7 @@
     }
   },
   "schedule": {
-    "_comment": "这个区块保存每日任务时间表，由 scheduler.py 执行。time 为 HH:MM；window 为可选随机签到时间窗（HH:MM-HH:MM，填了就在窗口内每天随机挑一个时间执行一次，time 仅作回退）；weekday 为空数组表示每天，1=周一 ... 7=周日；month_day 为每月执行日（0=不限，-1=每月最后一天，1-31=几号，超出当月天数时按最后一天执行）；action=sign 签到（sign_type/remark 指定类型）或 report 报告（business_type/role/theme/reference_history 等）。",
+    "_comment": "这个区块保存每日任务时间表，由 scheduler.py 执行。time 为 HH:MM；window 为可选随机签到时间窗（HH:MM-HH:MM，填了就在窗口内每天随机挑一个时间执行一次，time 仅作回退）；weekday 为空数组表示每天，1=周一 ... 7=周日；month_day 为每月执行日（0=不限，-1=每月最后一天，1-31=几号，超出当月天数时按最后一天执行）；action=sign 签到（sign_type/remark 指定类型）或 report 报告（business_type/role/theme/reference_history 等）；skip_holidays=true（默认）表示周末与法定节假日不执行，调休上班日照常执行。",
     "enabled": true,
     "catch_up_minutes": 30,
     "tasks": [
@@ -319,7 +319,8 @@
         "month_day": 0,
         "action": "sign",
         "sign_type": "上班",
-        "remark": "0"
+        "remark": "0",
+        "skip_holidays": true
       },
       {
         "_comment": "示例：下班签到（实测 8=下班）。window=20:00-22:00 表示在 20-22 点之间随机一个时间签到。",
@@ -331,7 +332,8 @@
         "month_day": 0,
         "action": "sign",
         "sign_type": "下班",
-        "remark": "8"
+        "remark": "8",
+        "skip_holidays": true
       },
       {
         "_comment": "示例：每天 22:00 发送日报。reference_history=true 时日报会参考前几日日报续写，避免每天内容过于雷同（可选，默认关闭）。",
@@ -348,14 +350,17 @@
         "image": "",
         "content_file": "",
         "dry_run": false,
-        "reference_history": false
+        "reference_history": false,
+        "skip_holidays": true
       },
       {
         "_comment": "示例：每周日 21:30 发送周报（weekday=[7] 表示仅周日执行）。reference_history=true 时周报会参考本周内的日报内容来写（可选）。",
         "name": "每周周报",
         "enabled": false,
         "time": "21:30",
-        "weekday": [7],
+        "weekday": [
+          7
+        ],
         "month_day": 0,
         "action": "report",
         "business_type": "week",
@@ -365,7 +370,8 @@
         "image": "",
         "content_file": "",
         "dry_run": false,
-        "reference_history": true
+        "reference_history": true,
+        "skip_holidays": true
       },
       {
         "_comment": "示例：每月最后一天 21:30 发送月报（month_day=-1 表示当月最后一天；也可填 1-31 指定几号）。reference_history=true 时月报会参考本月内的日报+周报内容来写（可选）。",
@@ -382,7 +388,8 @@
         "image": "",
         "content_file": "",
         "dry_run": false,
-        "reference_history": true
+        "reference_history": true,
+        "skip_holidays": true
       }
     ]
   }

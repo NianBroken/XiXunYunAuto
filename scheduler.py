@@ -120,8 +120,8 @@ def _hhmm_to_minutes(value: str) -> int:
     return int(hour) * 60 + int(minute)
 
 
-def matches_day(task, now: datetime) -> bool:  # type: ignore[no-untyped-def]
-    # 任务今天是否在可执行范围内：启用 + 星期匹配 + 每月日期匹配。
+def matches_day(task, now: datetime, holiday_calendar=None) -> bool:  # type: ignore[no-untyped-def]
+    # 任务今天是否在可执行范围内：启用 + 星期匹配 + 每月日期匹配 + 周末节假日开关。
     if not task.enabled:
         return False
     if task.weekday and now.isoweekday() not in task.weekday:
@@ -133,6 +133,15 @@ def matches_day(task, now: datetime) -> bool:  # type: ignore[no-untyped-def]
         else:
             target_day = min(task.month_day, days_in_month)
         if now.day != target_day:
+            return False
+    if task.skip_holidays:
+        # 周末与法定节假日跳过；调休上班日（周末但需上班）照常执行。
+        from support.china_holidays import load_calendar
+
+        today_calendar = (
+            holiday_calendar if holiday_calendar is not None else load_calendar()
+        )
+        if today_calendar.is_non_working_day(now.date()):
             return False
     return True
 
@@ -188,21 +197,17 @@ def warn_if_window_missed(
     )
 
 
-def is_due(task, now: datetime, catch_up_minutes: int, state: dict, planned_time: str) -> bool:  # type: ignore[no-untyped-def]
-    # 到点判定：启用 + 星期匹配 + 每月日期匹配 + 已过计划时间 + 仍在补跑窗口内 + 今天尚未执行过。
-    if not task.enabled:
+def is_due(  # type: ignore[no-untyped-def]
+    task,
+    now: datetime,
+    catch_up_minutes: int,
+    state: dict,
+    planned_time: str,
+    holiday_calendar=None,
+) -> bool:
+    # 到点判定：日期范围匹配（含周末节假日开关）+ 已过计划时间 + 仍在补跑窗口内 + 今天尚未执行过。
+    if not matches_day(task, now, holiday_calendar):
         return False
-    if task.weekday and now.isoweekday() not in task.weekday:
-        return False
-    # month_day：0=不限制；-1=当月最后一天；1-31=几号（当月不足该天数时按最后一天执行）。
-    if task.month_day != 0:
-        days_in_month = calendar.monthrange(now.year, now.month)[1]
-        if task.month_day == -1:
-            target_day = days_in_month
-        else:
-            target_day = min(task.month_day, days_in_month)
-        if now.day != target_day:
-            return False
     scheduled = scheduled_datetime(now, planned_time)
     if now < scheduled:
         return False
@@ -238,6 +243,8 @@ def describe_task(task) -> str:  # type: ignore[no-untyped-def]
         schedule_bits.append("每月最后一天")
     elif task.month_day > 0:
         schedule_bits.append(f"每月{task.month_day}号")
+    if task.skip_holidays:
+        schedule_bits.append("跳过周末/节假日")
     schedule_text = " ".join(schedule_bits)
 
     if task.action == "sign":
@@ -309,8 +316,36 @@ def execute_task(task, config_path: str, dry_run: bool) -> int:  # type: ignore[
     return run_report_pipeline(options, config_path)
 
 
+def warn_if_holiday_data_missing(  # type: ignore[no-untyped-def]
+    schedule,
+    now: datetime,
+    state: dict,
+    state_path: Path,
+    holiday_calendar,
+) -> None:
+    # 新一年放假安排通常在 11 月公布；没有数据时只能按周末跳过，这里每天提示一次。
+    if not any(task.enabled and task.skip_holidays for task in schedule.tasks):
+        return
+    year = now.year
+    if holiday_calendar.has_data_for(year):
+        return
+    today = now.strftime("%Y-%m-%d")
+    warned = state.setdefault("warned", {})
+    key = f"holidays-{year}"
+    if warned.get(key) == today:
+        return
+    warned[key] = today
+    save_state(state_path, state)
+    log(
+        f"提示: 暂未收录 {year} 年的法定节假日数据，"
+        "在国务院公布前只按周末跳过（工作日的法定假日可能仍会执行）"
+    )
+
+
 def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
     # 单次扫描：找出并顺序执行所有到期任务，返回执行数量。
+    from support.china_holidays import load_calendar
+
     config = load_config(config_path)
     schedule = config.schedule
     if not schedule.enabled:
@@ -320,12 +355,21 @@ def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
     moment = now_in_timezone(config.runtime.timezone_name)
     state_path = state_path_for(config_path)
     state = load_state(state_path)
+    holiday_calendar = load_calendar(Path(config_path).resolve().parent)
+    warn_if_holiday_data_missing(schedule, moment, state, state_path, holiday_calendar)
     executed = 0
     for task in schedule.tasks:
-        if not matches_day(task, moment):
+        if not matches_day(task, moment, holiday_calendar):
             continue
         planned_time = planned_time_for(task, moment, state, state_path)
-        if not is_due(task, moment, schedule.catch_up_minutes, state, planned_time):
+        if not is_due(
+            task,
+            moment,
+            schedule.catch_up_minutes,
+            state,
+            planned_time,
+            holiday_calendar,
+        ):
             warn_if_window_missed(
                 task, moment, planned_time, schedule.catch_up_minutes, state, state_path
             )

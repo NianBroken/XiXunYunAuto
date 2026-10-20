@@ -897,6 +897,10 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
     enabled_value = _parse_bool_value(raw_task.get("enabled", True))
     if enabled_value is None:
         raise ConfigError(f"{field_prefix}.enabled 必须是 true 或 false")
+    # skip_holidays 默认开启：周末与法定节假日不打卡，调休上班日照常打卡。
+    skip_holidays_value = _parse_bool_value(raw_task.get("skip_holidays", True))
+    if skip_holidays_value is None:
+        raise ConfigError(f"{field_prefix}.skip_holidays 必须是 true 或 false")
     dry_run_value = _parse_bool_value(raw_task.get("dry_run", False))
     if dry_run_value is None:
         raise ConfigError(f"{field_prefix}.dry_run 必须是 true 或 false")
@@ -916,6 +920,7 @@ def _parse_schedule_task(raw_task: Any, index: int) -> ScheduleTaskConfig:
         window_start=window_start,
         window_end=window_end,
         weekday=weekday,
+        skip_holidays=skip_holidays_value,
         month_day=month_day,
         action=action,
         sign_type=str(raw_task.get("sign_type", "")).strip(),
