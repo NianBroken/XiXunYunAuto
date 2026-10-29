@@ -1,11 +1,11 @@
-# 项目中的全部 HTTP 请求都通过 curl_cffi 发出。
-# 这样可以让本地环境和 GitHub Actions 运行器尽量复用一致的 libcurl 行为。
+# All HTTP requests go through curl_cffi so that the local environment and
+# CI runners share the same libcurl behaviour.
 curl_cffi>=0.15.0,<1.0.0
 
-# 发起签到前的经纬度加密依赖 cryptography 提供的 RSA PKCS#1 v1.5 实现。
-# 这个依赖只负责坐标加密，不参与网络通信和业务判定。
+# RSA (PKCS#1 v1.5) encryption for the sign-in coordinates.
+# Only used for coordinate encryption, not for any network or business logic.
 cryptography>=45.0.0,<47.0.0
 
-# 时区数据兜底：精简版 Debian 可能没有安装系统 tzdata，
-# 装了它之后 zoneinfo 仍能正确解析 Asia/Shanghai（否则调度器会算错时间）。
+# Timezone data fallback: minimal Debian images may ship without system tzdata,
+# and this package keeps zoneinfo able to resolve Asia/Shanghai.
 tzdata>=2024.1
