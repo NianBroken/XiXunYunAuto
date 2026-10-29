@@ -72,6 +72,16 @@
 
    Windows 用户也可以直接双击 `run_local.bat`（会自动安装依赖并执行）。
 
+   **Windows 一键常驻（网页 + 每日定时任务）**：双击 `start_all.bat`，会打开两个可见窗口
+   （`XiXunYun-WebUI` 与 `XiXunYun-Scheduler`），前者提供管理台，后者按时间表自动签到；
+   关闭 `stop_all.bat` 即可全部停止。不写注册表、不设开机自启、不隐藏窗口。
+
+   ```bat
+   start_all.bat            :: 启动（默认 8787 端口）
+   start_all.bat 8888       :: 换端口
+   stop_all.bat             :: 停止全部
+   ```
+
 5. 配置每日任务时间表（几点签到上班 / 下班、几点发日报 / 周报）：
 
    时间表保存在 `config/config.json` 的 `schedule` 区块（默认已带「7:00 上班」「21:00 下班」两个任务），
