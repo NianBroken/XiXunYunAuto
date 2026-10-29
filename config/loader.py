@@ -34,6 +34,9 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 30
 DEFAULT_RETRY_ATTEMPTS = 3
 DEFAULT_RETRY_INTERVAL_SECONDS = 5
 DEFAULT_SIGN_SUBMIT_DELAY_SECONDS = 3
+# 原始响应落盘目录的默认保留上限（数量 / 天数），用于控制长期运行的磁盘占用。
+DEFAULT_RAW_RESPONSE_MAX_FILES = 50
+DEFAULT_RAW_RESPONSE_MAX_AGE_DAYS = 7
 DEFAULT_TARGET_SIGN_TYPE = "上班"
 # 每天签到次数上限默认值（学校实测超过会被服务端以 64032 拒绝）。
 DEFAULT_SIGN_DAILY_LIMIT = 2
@@ -145,6 +148,10 @@ def load_config(
     default_address_name = _read_text_setting(
         runtime_section, "default_address_name", DEFAULT_ADDRESS_NAME
     )
+    # 代理留空表示直连；也支持用环境变量 XIXUNYUN_PROXY 在服务器上临时指定。
+    proxy = _read_text_setting(runtime_section, "proxy", "")
+    if not proxy:
+        proxy = os.getenv("XIXUNYUN_PROXY", "").strip()
 
     # runtime 对象承载的是主流程运行期直接消费的基础参数。
     # 这里会把 JSON 中的值统一转成主流程预期的数据类型。
@@ -168,6 +175,7 @@ def load_config(
             minimum=1,
         ),
         default_address_name=default_address_name,
+        proxy=proxy,
         request_timeout_seconds=_read_int_setting(
             runtime_section,
             "request_timeout_seconds",
@@ -191,6 +199,19 @@ def load_config(
             "sign_submit_delay_seconds",
             default=DEFAULT_SIGN_SUBMIT_DELAY_SECONDS,
             minimum=0,
+        ),
+        # 原始响应落盘目录的保留上限：默认 50 个文件 / 7 天，避免长期运行堆积。
+        raw_response_max_files=_read_int_setting(
+            runtime_section,
+            "raw_response_max_files",
+            default=DEFAULT_RAW_RESPONSE_MAX_FILES,
+            minimum=1,
+        ),
+        raw_response_max_age_days=_read_int_setting(
+            runtime_section,
+            "raw_response_max_age_days",
+            default=DEFAULT_RAW_RESPONSE_MAX_AGE_DAYS,
+            minimum=1,
         ),
     )
 

@@ -101,6 +101,7 @@ def build_services(config):  # type: ignore[no-untyped-def]
         config.runtime.request_timeout_seconds,
         recorder,
         config.api.tls_impersonate,
+        config.runtime.proxy,
     )
     retry_manager = RetryManager(
         config.runtime.retry_attempts,

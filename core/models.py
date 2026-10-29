@@ -39,6 +39,13 @@ class RuntimeOptions:
     retry_interval_seconds: int
     # sign_submit_delay_seconds 表示发起签到前的额外等待秒数。
     sign_submit_delay_seconds: int
+    # raw_response_max_files 表示 output/raw_responses 目录最多保留的 TXT 数量。
+    raw_response_max_files: int = 50
+    # raw_response_max_age_days 表示原始响应 TXT 的最长保留天数。
+    raw_response_max_age_days: int = 7
+    # proxy 表示接口请求使用的代理（留空=直连）；境外出口 IP 会被服务端地域限制拦截。
+    # 支持 http://host:port、socks5://host:port、socks5h://host:port。
+    proxy: str = ""
 
 
 @dataclass(slots=True)

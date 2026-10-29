@@ -21,7 +21,20 @@
     "_comment_retry_interval_seconds": "retry_interval_seconds 表示两次重试之间的等待秒数。这个值必须是大于等于 0 的整数。",
     "retry_interval_seconds": 5,
     "_comment_sign_submit_delay_seconds": "sign_submit_delay_seconds 表示发起签到前的额外等待秒数。设置为 0 表示不等待。",
-    "sign_submit_delay_seconds": 3
+    "sign_submit_delay_seconds": 3,
+    "_comment_raw_response_max_files": "raw_response_max_files 表示 output/raw_responses 目录最多保留多少个 TXT 原始响应文件。超出后自动删除最旧的文件，避免长期运行堆积垃圾。",
+    "raw_response_max_files": 50,
+    "_comment_raw_response_max_age_days": "raw_response_max_age_days 表示原始响应 TXT 的最长保留天数。超过天数的文件会在下次运行结束时被清理。",
+    "raw_response_max_age_days": 7,
+    "_comment_proxy": "proxy 表示接口请求使用的代理，留空=直连。境外出口 IP 会被服务端地域限制拦截（HTTP 403 境外禁止访问），可填 http://host:port 或 socks5h://host:port 走境内出口；也可用环境变量 XIXUNYUN_PROXY 覆盖。",
+    "proxy": ""
+  },
+  "webui": {
+    "_comment": "Web 管理台（webui.py）的登录设置。密码优先级：命令行 --password > 环境变量 XIXUNYUN_WEBUI_PASSWORD > 这里的 password > 默认 admin。",
+    "_comment_password": "password 表示管理台登录密码。留空或删除该字段时使用默认密码 admin，首次登录后建议修改。",
+    "password": "admin",
+    "_comment_session_hours": "session_hours 表示登录状态的有效小时数。超时后需要重新输入密码。",
+    "session_hours": 12
   },
   "github_actions": {
     "_comment": "这个区块只在 GitHub Actions 环境中参与解析。这里定义整包 Secret JSON 和手动输入开关对应的环境变量名称。",

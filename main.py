@@ -9,7 +9,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from api.client import ApiClient, format_business_error
+from api.client import ApiClient, format_business_error, is_geo_blocked
 from api.endpoints import (
     APP_PACKAGE_ID,
     LOGIN_ENDPOINT,
@@ -164,11 +164,16 @@ def main(config_overrides: dict[str, str] | None = None) -> int:
             console_enabled=config.runtime.console_raw_response_enabled,
             file_enabled=config.runtime.txt_raw_response_enabled,
             console_truncate=config.runtime.response_console_truncate,
+            # 落盘目录自带保留策略，避免容器长期运行后无限堆积 TXT 文件。
+            max_files=config.runtime.raw_response_max_files,
+            max_age_days=config.runtime.raw_response_max_age_days,
         )
         api_client = ApiClient(
             config.runtime.request_timeout_seconds,
             response_recorder,
             config.api.tls_impersonate,
+            # 境外出口 IP 会被服务端地域限制拦截，代理用于把请求从境内出口发出。
+            config.runtime.proxy,
         )
         retry_manager = RetryManager(
             config.runtime.retry_attempts,
@@ -440,7 +445,17 @@ def main(config_overrides: dict[str, str] | None = None) -> int:
         cleanup_logger = logger or RunLogger(
             "Asia/Shanghai", "%Y-%m-%d %H:%M:%S"
         )
-        cleanup_runtime_artifacts(str(Path.cwd()), cleanup_logger)
+        # 清理只针对本程序自己的产物目录，不再对工作目录做全树删除；
+        # 保留上限优先取配置值，配置未加载成功时使用模块默认值。
+        if config:
+            cleanup_runtime_artifacts(
+                str(Path.cwd()),
+                cleanup_logger,
+                max_files=config.runtime.raw_response_max_files,
+                max_age_days=config.runtime.raw_response_max_age_days,
+            )
+        else:
+            cleanup_runtime_artifacts(str(Path.cwd()), cleanup_logger)
         if logger and config:
             snapshot.timeline = logger.timeline
             write_summary_if_needed(config, environment, snapshot, logger)
@@ -498,6 +513,8 @@ def build_config_source_lines(
         "runtime.retry_attempts",
         "runtime.retry_interval_seconds",
         "runtime.sign_submit_delay_seconds",
+        "runtime.raw_response_max_files",
+        "runtime.raw_response_max_age_days",
         "account.school_name",
         "account.school_id",
         "account.account",
@@ -796,6 +813,9 @@ def resolve_school_id(
 
     def should_retry(result: ApiCallResult) -> tuple[bool, str]:
         # 只有拿到成功业务码并且能精确匹配学校名称时，才算本阶段成功。
+        if is_geo_blocked(result):
+            # 地域限制重试无效，直接给出可处理的失败原因。
+            return False, format_business_error(result)
         if result.error_text or result.http_status is None:
             return True, format_business_error(result)
         if result.code != 20000:
@@ -946,6 +966,9 @@ def login_account(
 
     def should_retry(result: ApiCallResult) -> tuple[bool, str]:
         # 登录阶段只有业务码 20000 才算成功。
+        if is_geo_blocked(result):
+            # 地域限制重试无效，直接给出可处理的失败原因。
+            return False, format_business_error(result)
         if result.error_text or result.http_status is None:
             return True, format_business_error(result)
         if result.code != 20000:
@@ -1026,6 +1049,9 @@ def query_sign_home(
 
     def should_retry(result: ApiCallResult) -> tuple[bool, str]:
         # 查询接口只有业务码 20000 才表示本阶段可以继续向下处理。
+        if is_geo_blocked(result):
+            # 地域限制重试无效，直接给出可处理的失败原因。
+            return False, format_business_error(result)
         if result.error_text or result.http_status is None:
             return True, format_business_error(result)
         if result.code != 20000:
@@ -1371,6 +1397,9 @@ def submit_sign(
 
     def should_retry(result: ApiCallResult) -> tuple[bool, str]:
         # 发起签到接口把重复签到业务码 64032 视为可接受结果，所以不会继续重试。
+        if is_geo_blocked(result):
+            # 地域限制重试无效，直接给出可处理的失败原因。
+            return False, format_business_error(result)
         if result.error_text or result.http_status is None:
             return True, format_business_error(result)
         if result.code in {20000, 64032}:

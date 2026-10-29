@@ -58,6 +58,7 @@ sudo bash deploy.sh install
 | `xxy scheduler daemon` | 常驻调度（到点自动执行） |
 | `xxy scheduler once` | 单次检查（cron 每分钟模式） |
 | `xxy scheduler run --task "上班签到"` | 手动补跑指定任务 |
+| `xxy netcheck` | 自检出口 IP 与登录接口地域限制 |
 | `xxy doctor` | 诊断「为什么没有自动签到」 |
 | `xxy report --help` | AI 实习报告工具 |
 
@@ -125,6 +126,7 @@ xxy doctor          # 等价于 bash /opt/xixunyun/deploy.sh doctor
 | 服务 `active` 但日志报时区异常 | 精简系统缺 `tzdata` | `sudo apt-get install -y tzdata`，再 `sudo bash deploy.sh update` |
 | 到了时间但没签到，日志有「已超过补跑窗口」 | 调度器启动时今天的窗口已经过了（默认补跑窗口 30 分钟） | 手动补签：`xxy scheduler run --task "上班签到"`；或把 `catch_up_minutes` 调大 |
 | 手动 `xxy scheduler once` 能签到，但没人自动跑 | 自己写的 cron 用了 `xxy` 而非绝对路径 | cron 里改成 `/usr/local/bin/xxy` |
+| 登录报「返回的不是合法 JSON 响应 / HTTP 403」 | 出口 IP 在境外，被服务端「境外禁止访问」规则拦截 | `xxy netcheck` 确认后配置 `runtime.proxy` 走境内代理，或把程序放到境内服务器 |
 | 时间对不上（差 8 小时） | 调度基于配置时区 `runtime.timezone`（默认 `Asia/Shanghai`），与服务器时区无关 | 确认 `/etc/xixunyun/config.json` 中 `runtime.timezone` 正确 |
 
 查看实时日志：

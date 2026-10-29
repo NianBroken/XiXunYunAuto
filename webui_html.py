@@ -290,6 +290,7 @@ INDEX_HTML = r"""<!doctype html>
     <span class="chip" id="pageCrumb">账号与签到</span>
     <button class="btn ghost" onclick="loadConfig()">刷新</button>
     <button class="btn" id="btnSave" onclick="saveConfig()">保存配置</button>
+    <button class="btn ghost" onclick="logout()">退出登录</button>
   </div>
 </header>
 
@@ -431,6 +432,7 @@ INDEX_HTML = r"""<!doctype html>
       <label class="field"><span class="t">推送注册 ID</span><input type="text" id="api_registration_id"></label>
       <label class="field"><span class="t">自定义 User-Agent</span><input type="text" id="api_user_agent"></label>
       <label class="field"><span class="t">TLS 指纹模板</span><input type="text" id="api_tls_impersonate"></label>
+      <label class="field" style="grid-column:1/-1"><span class="t">网络代理 <em>留空=直连；境外 IP 会被服务端拦截，填境内代理如 socks5h://127.0.0.1:1080</em></span><input type="text" id="rt_proxy" placeholder="socks5h://127.0.0.1:1080 或 http://127.0.0.1:7890"></label>
     </div>
   </section>
 
@@ -513,6 +515,19 @@ INDEX_HTML = r"""<!doctype html>
 
 <script>
 const $ = id => document.getElementById(id);
+
+/* 未登录统一处理：任何接口返回 401 时跳转登录页，避免页面停在空数据状态。 */
+const rawFetch = window.fetch.bind(window);
+window.fetch = async (url, options) => {
+  const res = await rawFetch(url, options);
+  if (res.status === 401) { location.replace('/login'); }
+  return res;
+};
+
+async function logout(){
+  try { await rawFetch('/api/logout', { method: 'POST' }); } catch (err) { /* 忽略网络异常 */ }
+  location.replace('/login');
+}
 
 function toast(text, ok = true){
   const el = $('toast') || (() => { const t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); return t; })();
@@ -704,6 +719,7 @@ function applyConfigToForm(cfg){
     api_system_version: cfg.api.system_version, api_device_model: cfg.api.device_model,
     api_uuid: cfg.api.uuid, api_registration_id: cfg.api.registration_id,
     api_user_agent: cfg.api.user_agent, api_tls_impersonate: cfg.api.tls_impersonate,
+    rt_proxy: cfg.runtime && cfg.runtime.proxy,
   };
   for (const [id, value] of Object.entries(map)) {
     if ($(id)) $(id).value = value ?? '';
@@ -842,6 +858,9 @@ function collectConfig(){
       device_key: $('ntf_device_key').value,
       group: $('ntf_group').value,
     },
+    runtime: {
+      proxy: $('rt_proxy').value.trim(),
+    },
     report: {
       base_url: $('rep_base_url').value,
       api_key: $('rep_api_key').value, model: $('rep_model').value,
@@ -909,6 +928,121 @@ $('acc_school_id').addEventListener('input', updateSchoolHint);
 loadConfig();
 switchPanel('account');
 loadSignTypes();
+</script>
+</body>
+</html>
+"""
+
+
+# ---------------------------------------------------------------------------
+# 登录页
+# ---------------------------------------------------------------------------
+# 独立于主页面，不依赖主页面脚本；登录成功后跳回首页。
+LOGIN_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 习讯云管理台</title>
+<style>
+  :root{
+    --primary:#1677ff; --primary-hover:#4096ff; --primary-active:#0958d9;
+    --error:#ff4d4f; --text:#1f2329; --text-2:#4e5969; --text-3:#86909c;
+    --border:#d9d9d9; --bg:#f5f7fa; --card:#ffffff; --radius:8px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;display:grid;place-items:center;background:var(--bg);color:var(--text);
+    font:14px/1.5715 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;padding:24px;
+  }
+  .login-card{
+    width:100%;max-width:360px;background:var(--card);border:1px solid #f0f0f0;
+    border-radius:var(--radius);padding:32px 28px 26px;box-shadow:0 4px 20px rgba(0,0,0,.05);
+  }
+  .brand{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+  .logo{
+    width:34px;height:34px;border-radius:6px;display:grid;place-items:center;
+    color:#fff;font-size:16px;font-weight:600;background:var(--primary);flex:none;
+  }
+  .brand h1{margin:0;font-size:16px;font-weight:600}
+  .sub{margin:0 0 22px;color:var(--text-3);font-size:12.5px}
+  label{display:block;font-size:13px;color:var(--text-2);margin-bottom:6px}
+  input[type=password]{
+    width:100%;height:36px;padding:0 11px;font-size:14px;color:var(--text);
+    border:1px solid var(--border);border-radius:6px;outline:none;
+    transition:border-color .15s,box-shadow .15s;font-family:inherit;
+  }
+  input[type=password]:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(22,119,255,.1)}
+  .btn{
+    width:100%;height:36px;margin-top:18px;border:1px solid transparent;border-radius:6px;
+    background:var(--primary);color:#fff;font-size:14px;font-family:inherit;cursor:pointer;
+    transition:background .15s;
+  }
+  .btn:hover{background:var(--primary-hover)}
+  .btn:active{background:var(--primary-active)}
+  .btn:disabled{opacity:.6;cursor:not-allowed}
+  .err{
+    display:none;margin-top:12px;padding:8px 10px;border-radius:6px;
+    background:#fff2f0;border:1px solid #ffccc7;color:var(--error);font-size:12.5px;
+  }
+  .err.show{display:block}
+  .tip{margin-top:18px;color:var(--text-3);font-size:12px;line-height:1.6}
+  .tip code{background:#f2f3f5;border-radius:4px;padding:1px 5px;font-size:11.5px}
+</style>
+</head>
+<body>
+<form class="login-card" id="loginForm" autocomplete="off">
+  <div class="brand">
+    <span class="logo">习</span>
+    <h1>习讯云管理台</h1>
+  </div>
+  <p class="sub">请输入访问密码后继续</p>
+  <label for="password">访问密码</label>
+  <input type="password" id="password" name="password" autofocus autocomplete="current-password" placeholder="请输入密码">
+  <button class="btn" id="loginBtn" type="submit">登录</button>
+  <div class="err" id="errBox"></div>
+  <div class="tip">默认密码为 <code>admin</code>；可通过启动参数 <code>--password</code>、环境变量 <code>XIXUNYUN_WEBUI_PASSWORD</code> 或配置文件的 <code>webui.password</code> 修改。</div>
+</form>
+<script>
+const form = document.getElementById('loginForm');
+const pwd = document.getElementById('password');
+const btn = document.getElementById('loginBtn');
+const errBox = document.getElementById('errBox');
+
+function showError(text){
+  errBox.textContent = text;
+  errBox.classList.add('show');
+}
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  errBox.classList.remove('show');
+  const value = pwd.value;
+  if (!value) { showError('请输入密码'); return; }
+  btn.disabled = true;
+  btn.textContent = '登录中…';
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: value }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      location.replace('/');
+      return;
+    }
+    showError(data.error || '密码错误');
+    pwd.select();
+  } catch (err) {
+    showError('请求失败: ' + err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '登录';
+  }
+});
 </script>
 </body>
 </html>

@@ -36,6 +36,15 @@ EXCLUDE_DIRS = {
     "img",
     ".idea",
     ".vscode",
+    # Docker 部署的数据目录（含配置与运行产物），不发布到远端仓库。
+    "data",
+    "venv",
+    ".venv",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    # 本地助手工作目录，与运行无关。
+    ".workbuddy-ai",
 }
 # 需要排除的具体文件（本地凭据与运行状态）。
 EXCLUDE_FILES = {
@@ -44,6 +53,8 @@ EXCLUDE_FILES = {
     "config/device_identity.json",
     "config/scheduler_state.json",
     "config/report_history.json",
+    "config/holidays.json",
+    ".env",
 }
 EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".har"}
 

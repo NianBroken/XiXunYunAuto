@@ -20,6 +20,33 @@ from support.response_recorder import ResponseRecorder
 # 这里列出当前 curl_cffi 版本支持的 TLS 指纹模板，用于构建时校验配置中的模板是否可用。
 _VALID_IMPERSONATIONS = set(typing.get_args(BrowserTypeLiteral))
 
+# 服务端 WAF 对境外出口 IP 的拦截页特征（HTTP 403/405 + 该文案）。
+GEO_BLOCK_MARKERS = ("境外禁止访问", "境外IP", "境外 IP")
+
+
+def normalize_proxy(value: str) -> str:
+    # 代理地址允许省略协议头，默认按 http 代理处理。
+    proxy = (value or "").strip()
+    if not proxy:
+        return ""
+    if "://" not in proxy:
+        proxy = f"http://{proxy}"
+    return proxy
+
+
+def is_geo_blocked(result: ApiCallResult) -> bool:
+    # 判断一次调用是否被服务端的「境外 IP 禁止访问」规则拦下。
+    if result.http_status not in (403, 405):
+        return False
+    body = result.raw_text or ""
+    return any(marker in body for marker in GEO_BLOCK_MARKERS)
+
+
+def _response_preview(text: str, limit: int = 120) -> str:
+    # 非 JSON 响应时给出开头片段，方便直接判断是 WAF 页还是网关错误页。
+    compact = " ".join((text or "").split())
+    return compact[:limit]
+
 
 class ApiClient:
     # 所有业务接口请求都通过这个对象发出。
@@ -29,6 +56,7 @@ class ApiClient:
         timeout_seconds: int,
         response_recorder: ResponseRecorder,
         tls_impersonate: str = "chrome124",
+        proxy: str = "",
     ) -> None:
         self.timeout_seconds = timeout_seconds
         self.response_recorder = response_recorder
@@ -37,6 +65,8 @@ class ApiClient:
         if requested_impersonation and requested_impersonation not in _VALID_IMPERSONATIONS:
             requested_impersonation = ""
         self.tls_impersonate = requested_impersonation
+        # 代理留空表示直连；填写后所有接口请求都会从该出口发出。
+        self.proxy = normalize_proxy(proxy)
 
     def request(
         self,
@@ -70,6 +100,9 @@ class ApiClient:
             }
             if self.tls_impersonate:
                 request_kwargs["impersonate"] = self.tls_impersonate
+            if self.proxy:
+                # 同一条代理同时用于 http/https，避免只代理一半导致握手异常。
+                request_kwargs["proxies"] = {"http": self.proxy, "https": self.proxy}
             response = curl_requests.request(**request_kwargs)
             raw_text = response.text
             parsed_json = None
@@ -169,6 +202,10 @@ class ApiClient:
         for header_name, header_value in headers.items():
             curl_args.extend(["-H", f"{header_name}: {header_value}"])
 
+        if self.proxy:
+            # 系统 curl 回退同样需要走代理，否则境外直连会继续被拦截。
+            curl_args.extend(["-x", self.proxy])
+
         if endpoint.method.upper() == "POST" and data:
             # POST 请求会沿用表单编码方式发送请求体。
             curl_args.extend(["--data", urlencode(data, doseq=True)])
@@ -235,6 +272,16 @@ def format_business_error(result: ApiCallResult) -> str:
         return f"{result.endpoint_name} 请求异常: {result.error_text}"
     if result.http_status is None:
         return f"{result.endpoint_name} 未拿到 HTTP 状态码"
+    if is_geo_blocked(result):
+        return (
+            f"{result.endpoint_name} 返回 HTTP {result.http_status}「境外禁止访问」："
+            "当前运行环境的出口 IP 在境外，被服务端地域限制拦截。"
+            "请配置境内代理（runtime.proxy 或环境变量 XIXUNYUN_PROXY，"
+            "例如 socks5h://127.0.0.1:1080），或改用境内服务器运行。"
+        )
     if not isinstance(result.json_body, dict):
-        return f"{result.endpoint_name} 返回的不是合法 JSON 响应"
+        return (
+            f"{result.endpoint_name} 返回的不是合法 JSON 响应"
+            f"（HTTP {result.http_status}，响应开头: {_response_preview(result.raw_text)}）"
+        )
     return f"{result.endpoint_name} 返回业务码 {result.code}，消息为 {result.message}"

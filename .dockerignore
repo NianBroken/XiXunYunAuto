@@ -1,0 +1,45 @@
+# Docker 构建上下文排除清单。
+#
+# 目的：只把运行必需的代码打进镜像，避免把凭据、抓包、历史产物和缓存
+# 一起带进镜像层（镜像层会长期占用磁盘，且删不掉历史层）。
+
+# --- 版本库与工具元数据 ---
+.git
+.gitattributes
+.github
+.opencode
+
+# --- 凭据与运行状态：必须由宿主机挂载提供，不能打进镜像 ---
+config/config.json
+config/config.json.bak
+config/device_identity.json
+config/scheduler_state.json
+config/report_history.json
+config/holidays.json
+config/*.saving
+
+# --- 运行产物 ---
+output
+logs
+artifacts
+dist
+*.log
+
+# --- 抓包与临时文件 ---
+*.har
+*.tmp
+*.temp
+
+# --- Python 缓存与虚拟环境 ---
+__pycache__
+*.py[cod]
+.venv
+venv
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# --- 本地工具链 ---
+.gitignore
+run_local.bat
+deploy.sh

@@ -205,15 +205,34 @@ python scheduler.py run --task "上班签到"     # 手动补跑指定任务
 ### 4. 本地 Web 管理界面（webui.py）
 
 ```bash
-python webui.py                # 默认 http://127.0.0.1:8787
-python webui.py --port 9000    # 自定义端口
+python webui.py                          # 默认 http://127.0.0.1:8787
+python webui.py --port 9000              # 自定义端口
+python webui.py --password 你的密码       # 自定义访问密码
+XIXUNYUN_WEBUI_PASSWORD=你的密码 python webui.py   # 用环境变量提供密码
 ```
 
 页面左侧为导航菜单（账号与签到 / 推送与报告 / 任务时间表 / 快捷操作 / 高级设置），
 可管理账号登录信息、签到信息、推送与报告配置、每日任务时间表；
 **学校支持搜索选择（自动解析学校 ID）**，签到类型为下拉选择（可从账号一键同步）；
 并提供「测试推送」「状态查询」「查看调度器执行记录」按钮。
-只监听本机回环地址（配置里包含账号密码，请勿暴露到公网）。
+
+**登录验证**：默认密码为 `admin`，访问任何页面或接口都需要先登录。
+密码优先级为 `--password` > 环境变量 `XIXUNYUN_WEBUI_PASSWORD` > 配置文件 `webui.password` > 默认 `admin`。
+登录状态使用 HMAC 签名 Cookie（默认 12 小时，可用 `--session-hours` 或 `webui.session_hours` 调整），
+同一来源连续 5 次密码错误会被锁定 5 分钟。部署到非本机地址前请务必修改默认密码。
+
+## Docker 部署
+
+```bash
+mkdir -p data && sudo chown -R 10001:10001 data   # 容器以 uid 10001 运行
+cp config/config.template.json data/config.json   # 或用你已有的配置
+XIXUNYUN_WEBUI_PASSWORD='你的密码' docker compose up -d --build
+docker compose logs -f webui                       # 查看日志
+```
+
+`docker-compose.yml` 已内置针对「容器里莫名产生垃圾 / 占用内存」的约束：
+容器日志按 10MB × 3 轮转、内存与进程数硬限制、数据统一落在 `./data` 卷、
+运行期不生成 `.pyc`、临时文件放 tmpfs。详见 [docs/Docker部署.md](./docs/Docker部署.md)。
 
 ## Debian 部署（安装 / 更新 / 卸载）
 
@@ -263,6 +282,34 @@ xxy doctor                      # 诊断「为什么没有自动签到」
   ```bash
   python packaging/deploy_to_github.py --sync-secrets
   ```
+
+## 网络与地域限制（境外 IP 无法登录）
+
+习讯云服务端对登录接口启用了「境外 IP 禁止访问」规则：从境外网络运行会拿到 HTTP 403 的
+HTML 拦截页（正文含「405 境外禁止访问」），日志里表现为：
+
+```
+账号登录接口 返回的不是合法 JSON 响应（HTTP 403，响应开头: <!DOCTYPE html>...）
+```
+
+先自检出口 IP 与接口可达性：
+
+```bash
+python netcheck.py        # Windows/源码运行
+xxy netcheck              # Debian 安装后
+```
+
+确认是境外出口后，任选一种方式改从境内出网：
+
+| 方式 | 操作 |
+| --- | --- |
+| 境内服务器直接运行 | 在境内 Debian 上 `sudo bash deploy.sh install`，由 systemd 定时执行 |
+| 借境内服务器出网（SSH 动态代理） | 本机执行 `ssh -D 1080 用户@境内服务器`，再设 `runtime.proxy = "socks5h://127.0.0.1:1080"` |
+| 已有 HTTP / SOCKS 代理 | `runtime.proxy = "http://127.0.0.1:7890"` 或 `socks5://127.0.0.1:1080` |
+
+配置位置：`config/config.json` → `runtime.proxy`（留空=直连），也可用环境变量
+`XIXUNYUN_PROXY` 临时覆盖；Web 管理台的「高级设置 → 网络代理」可可视化填写。
+代理只作用于习讯云接口请求，不影响 AI 报告调用。
 
 ## 推送服务
 

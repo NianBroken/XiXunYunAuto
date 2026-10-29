@@ -3,12 +3,19 @@
 __pycache__/
 *.pyc
 *.pyo
-output/raw_responses/
+output/
 config/config.json
 config/config.json.bak
+config/config.json.saving
 config/device_identity.json
 config/scheduler_state.json
 config/report_history.json
+config/holidays.json
 logs/
 dist/
 *.har
+# Docker 部署的数据目录（配置、状态与运行产物）
+data/
+.env
+# 本地助手工作目录（项目记忆等）
+.workbuddy-ai/

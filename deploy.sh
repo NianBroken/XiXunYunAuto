@@ -59,6 +59,7 @@ sync_files() {
     tar -C "${SRC_DIR}" \
         --exclude='./.git' --exclude='./.github' --exclude='./.opencode' \
         --exclude='./artifacts' --exclude='./dist' --exclude='./logs' \
+        --exclude='./data' --exclude='./output' \
         --exclude='./__pycache__' --exclude='*/__pycache__' --exclude='*.pyc' \
         --exclude='*.har' --exclude='./img' \
         --exclude='./config/config.json.bak' \
@@ -100,6 +101,39 @@ fix_config_perms() {
     chmod 600 "${CONFIG_FILE}" 2>/dev/null || true
 }
 
+trim_logs() {
+    # 日志兜底裁剪：cron 每分钟触发会持续追加，没有 logrotate 时用小脚本控制体积。
+    # 超过 5MB 只保留尾部 1MB，避免小磁盘/容器被日志撑满。
+    [ -f "${LOG_FILE}" ] || return 0
+    local size
+    size=$(stat -c%s "${LOG_FILE}" 2>/dev/null || echo 0)
+    if [ "${size}" -gt 5242880 ]; then
+        if tail -c 1048576 "${LOG_FILE}" > "${LOG_FILE}.trim" 2>/dev/null; then
+            mv -f "${LOG_FILE}.trim" "${LOG_FILE}"
+            log "已裁剪过大日志 ${LOG_FILE}（原 ${size} 字节）"
+        else
+            rm -f "${LOG_FILE}.trim"
+        fi
+    fi
+}
+
+write_logrotate() {
+    # 有 logrotate 时用标准轮转；没有时依赖 trim_logs 兜底。
+    [ -d /etc/logrotate.d ] || return 0
+    cat > /etc/logrotate.d/xixunyun <<'ROTATE'
+# 由 deploy.sh 生成：限制调度器日志体积，避免长期运行占满磁盘。
+/var/log/xixunyun-scheduler.log {
+    size 5M
+    rotate 3
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+ROTATE
+    chmod 644 /etc/logrotate.d/xixunyun
+}
+
 write_wrapper() {
     log "写入命令入口 ${BIN_PATH}"
     cat > "${BIN_PATH}" <<'WRAPPER'
@@ -108,6 +142,8 @@ write_wrapper() {
 set -euo pipefail
 APP_DIR="/opt/xixunyun"
 export XIXUNYUN_CONFIG_PATH="${XIXUNYUN_CONFIG_PATH:-/etc/xixunyun/config.json}"
+# 禁止写 .pyc：容器/只读目录下不产生字节码缓存，也避免每次运行重复编译。
+export PYTHONDONTWRITEBYTECODE=1
 cd "${APP_DIR}"
 PY="${APP_DIR}/venv/bin/python"
 case "${1:-help}" in
@@ -117,6 +153,8 @@ case "${1:-help}" in
     webui)     shift; exec "${PY}" webui.py --config "${XIXUNYUN_CONFIG_PATH}" "$@" ;;
     scheduler) shift; exec "${PY}" scheduler.py --config "${XIXUNYUN_CONFIG_PATH}" "$@" ;;
     report)    shift; exec "${PY}" ai_report.py --config "${XIXUNYUN_CONFIG_PATH}" "$@" ;;
+    netcheck)  shift; exec "${PY}" netcheck.py --config "${XIXUNYUN_CONFIG_PATH}" "$@" ;;
+    cleanup)   shift; exec "${PY}" maintenance.py clean --config "${XIXUNYUN_CONFIG_PATH}" "$@" ;;
     doctor)    shift; exec bash "${APP_DIR}/deploy.sh" doctor "$@" ;;
     version)   echo "xixunyun @ ${APP_DIR}（配置: ${XIXUNYUN_CONFIG_PATH}）" ;;
     *)
@@ -125,9 +163,11 @@ case "${1:-help}" in
   xxy sign                手动执行一次签到
   xxy status              查看签到状态（不签到）
   xxy push-test           发送测试推送
-  xxy webui [--port N]    启动本地管理界面（默认 8787）
+  xxy webui [--port N]    启动本地管理界面（默认 8787，默认密码 admin）
   xxy scheduler list      查看时间表（daemon / once / run --task 名称 亦可用）
   xxy report --help       AI 实习报告工具
+  xxy netcheck            自检出口 IP 与登录接口地域限制
+  xxy cleanup             清理历史产物与超大日志（保留策略）
   xxy doctor              诊断「为什么没有自动签到」
   xxy version             显示安装信息
 USAGE
@@ -149,6 +189,9 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/opt/xixunyun
 Environment=XIXUNYUN_CONFIG_PATH=/etc/xixunyun/config.json
+# 禁止写 .pyc：避免运行期在程序目录里反复生成字节码缓存。
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/xixunyun/venv/bin/python webui.py --host 127.0.0.1 --port 8787
 Restart=on-failure
 RestartSec=5
@@ -166,6 +209,8 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/opt/xixunyun
 Environment=XIXUNYUN_CONFIG_PATH=/etc/xixunyun/config.json
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/xixunyun/venv/bin/python scheduler.py --config /etc/xixunyun/config.json daemon
 Restart=on-failure
 RestartSec=10
@@ -212,6 +257,8 @@ enable_auto_run() {
 # 由 deploy.sh 生成；卸载请执行 sudo bash deploy.sh uninstall
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# 禁止写 .pyc：容器与只读目录下不产生字节码缓存，也避免重复编译。
+PYTHONDONTWRITEBYTECODE=1
 * * * * * root ${BIN_PATH} scheduler once >> ${LOG_FILE} 2>&1
 CRON
     chmod 644 "${CRON_FILE}"
@@ -237,6 +284,8 @@ do_install() {
     setup_config
     write_wrapper
     write_services
+    write_logrotate
+    trim_logs
     restart_if_active
     enable_auto_run
     echo
@@ -274,6 +323,8 @@ do_update() {
     fi
     write_wrapper
     write_services
+    write_logrotate
+    trim_logs
     restart_if_active
     # 旧版本安装可能没启用自动触发，这里补齐，避免「装了但不签到」。
     if has_systemd && systemctl is-enabled --quiet "${SCHEDULER_UNIT}" 2>/dev/null; then

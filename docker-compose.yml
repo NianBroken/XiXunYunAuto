@@ -1,0 +1,88 @@
+# 习讯云自动签到 · Docker Compose 编排
+#
+# 两个服务共用同一个数据目录：
+#   webui     —— 管理台（默认 127.0.0.1:8787，需要密码登录）
+#   scheduler —— 常驻调度器（到点签到 / 提交报告）
+#
+# 针对「容器里莫名产生垃圾、占用内存」的约束：
+#   - 日志：json-file 驱动限制单文件 10MB、最多 3 个，单个容器日志上限 30MB；
+#   - 内存：mem_limit 硬限制，超出后容器被 OOM 杀掉并由 restart 拉起，不会拖垮宿主；
+#   - 进程数：pids_limit 防止异常 fork 撑爆系统；
+#   - 数据：配置与产物统一落在 ./data 卷，容器重建不产生新的匿名卷；
+#   - 镜像：PYTHONDONTWRITEBYTECODE=1，运行期不生成字节码缓存。
+#
+# 启动：
+#   mkdir -p data && sudo chown -R 10001:10001 data
+#   cp config/config.template.json data/config.json   # 或直接把已有配置放进去
+#   XIXUNYUN_WEBUI_PASSWORD='你的密码' docker compose up -d
+#
+# 修改默认密码的三种方式（优先级从高到低）：
+#   1. 启动参数：docker compose run --rm webui webui --password 新密码
+#   2. 环境变量：XIXUNYUN_WEBUI_PASSWORD=新密码
+#   3. 配置文件：data/config.json 的 webui.password
+services:
+  webui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: xixunyun:latest
+    container_name: xixunyun-webui
+    init: true
+    restart: unless-stopped
+    command: ["webui"]
+    ports:
+      # 默认只绑定宿主机回环地址；需要局域网访问时改成 "8787:8787"，
+      # 并务必先把默认密码 admin 改掉。
+      - "127.0.0.1:8787:8787"
+    environment:
+      XIXUNYUN_CONFIG_PATH: /data/config.json
+      # 不设置时回退到配置文件 webui.password，最后回退默认 admin。
+      XIXUNYUN_WEBUI_PASSWORD: ${XIXUNYUN_WEBUI_PASSWORD:-}
+      WEBUI_PORT: "8787"
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/data
+    tmpfs:
+      # 临时文件放内存盘，容器停止即释放，不会在镜像层留下垃圾。
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 384m
+    pids_limit: 256
+    stop_grace_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: xixunyun:latest
+    container_name: xixunyun-scheduler
+    init: true
+    restart: unless-stopped
+    command: ["scheduler"]
+    environment:
+      XIXUNYUN_CONFIG_PATH: /data/config.json
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/data
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    pids_limit: 128
+    stop_grace_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

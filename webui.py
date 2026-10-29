@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 # 习讯云本地 Web 管理界面（本地运行版）。
-# 只监听本机（默认 127.0.0.1:8787），用于可视化管理：
+# 默认监听 127.0.0.1:8787，用于可视化管理：
 #   - 账号与签到（学校、账号、密码、地址、经纬度、默认签到类型）
 #   - 推送配置与 AI 报告默认参数（日/周/月报主题分别设置）
 #   - 每日任务时间表（几点签到上班/下班、几点发日报/周报/月报、AI 主题等）
 #   - 快捷操作：保存配置、测试推送、状态查询、查看调度器执行记录
 #
 # 启动方式：
-#   python webui.py                 # 默认 http://127.0.0.1:8787
-#   python webui.py --port 9000
+#   python webui.py                                  # 默认 http://127.0.0.1:8787
+#   python webui.py --port 9000                      # 换端口
+#   python webui.py --password 你的密码               # 指定访问密码
+#   XIXUNYUN_WEBUI_PASSWORD=你的密码 python webui.py  # 用环境变量指定
+#
+# 访问密码优先级：--password > XIXUNYUN_WEBUI_PASSWORD > 配置 webui.password > 默认 admin。
 from __future__ import annotations
 
 import argparse
@@ -25,8 +29,25 @@ REPO_ROOT = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from security.webui_auth import (  # noqa: E402
+    COOKIE_NAME,
+    DEFAULT_SESSION_HOURS,
+    WebUiAuth,
+    build_clear_cookie,
+    build_session_cookie,
+    parse_cookie_header,
+    resolve_password,
+    resolve_session_hours,
+)
+from support.retention import remove_stale_temp_files  # noqa: E402
+
 # 状态查询与测试推送都会重定向标准输出，这里用锁保证同一时间只有一个操作在跑。
 OPERATION_LOCK = threading.Lock()
+# 配置保存同样需要串行化：并发写同一个 JSON 文件会互相覆盖。
+CONFIG_SAVE_LOCK = threading.Lock()
+
+# 请求体上限：配置内容只有几十 KB，超过 2MB 一律拒绝，避免恶意请求占满内存。
+MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
 
 # 学校列表与签到类型列表的进程内缓存（数据变化极少，重启进程即刷新）。
 _SCHOOL_LIST_CACHE: dict = {"data": None}
@@ -95,6 +116,17 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--host", default="127.0.0.1", help="监听地址，默认 127.0.0.1（仅本机）")
     parser.add_argument("--port", type=int, default=8787, help="监听端口，默认 8787")
+    parser.add_argument(
+        "--password",
+        default=None,
+        help="管理台访问密码，默认取环境变量 XIXUNYUN_WEBUI_PASSWORD、配置 webui.password，最后回退 admin",
+    )
+    parser.add_argument(
+        "--session-hours",
+        type=float,
+        default=None,
+        help=f"登录有效期（小时），默认 {DEFAULT_SESSION_HOURS}",
+    )
     return parser.parse_args()
 
 
@@ -142,9 +174,13 @@ def read_editable_config(config_path: str) -> dict:
     body_fields = request.get("body_fields", {}) if isinstance(request.get("body_fields"), dict) else {}
     report = raw.get("report", {}) if isinstance(raw.get("report"), dict) else {}
     schedule = raw.get("schedule", {}) if isinstance(raw.get("schedule"), dict) else {}
+    runtime = raw.get("runtime", {}) if isinstance(raw.get("runtime"), dict) else {}
 
     return {
         "path": str(Path(config_path).resolve()),
+        "runtime": {
+            "proxy": _spec_value(runtime.get("proxy")),
+        },
         "account": {
             key: _spec_value(account.get(key))
             for key in (
@@ -307,26 +343,41 @@ def save_editable_config(config_path: str, payload: dict) -> None:
         if "tasks" in schedule_payload:
             schedule["tasks"] = schedule_payload["tasks"]
 
-    # 先写临时文件并通过配置加载器校验，校验失败时保持原文件不变。
-    temp_file = config_file.with_suffix(config_file.suffix + ".saving")
-    temp_file.write_text(
-        json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    try:
-        from config.loader import load_config
+    runtime_payload = payload.get("runtime", {})
+    if runtime_payload:
+        runtime = raw.setdefault("runtime", {})
+        if "proxy" in runtime_payload:
+            # 代理留空即直连；填写后所有习讯云接口请求都会从该出口发出。
+            runtime["proxy"] = str(runtime_payload.get("proxy", "")).strip()
 
-        load_config(str(temp_file), False)
-    except Exception:
-        temp_file.unlink(missing_ok=True)
-        raise
-    # 写入前保留一份上一版备份（config.json.bak），误操作时可随时找回。
-    try:
-        config_file.with_suffix(config_file.suffix + ".bak").write_bytes(
-            config_file.read_bytes()
-        )
-    except OSError:
-        pass
-    os.replace(temp_file, config_file)
+    # 并发保存会互相覆盖，这里串行化整个「校验 → 备份 → 替换」过程。
+    with CONFIG_SAVE_LOCK:
+        # 先清掉上次异常退出可能残留的临时文件，避免目录里堆积 .saving。
+        remove_stale_temp_files(config_file.parent, (".saving",))
+
+        # 先写临时文件并通过配置加载器校验，校验失败时保持原文件不变。
+        temp_file = config_file.with_suffix(config_file.suffix + ".saving")
+        try:
+            temp_file.write_text(
+                json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            try:
+                from config.loader import load_config
+
+                load_config(str(temp_file), False)
+            except Exception:
+                temp_file.unlink(missing_ok=True)
+                raise
+            # 写入前保留一份上一版备份（config.json.bak），误操作时可随时找回。
+            try:
+                config_file.with_suffix(config_file.suffix + ".bak").write_bytes(
+                    config_file.read_bytes()
+                )
+            except OSError:
+                pass
+            os.replace(temp_file, config_file)
+        finally:
+            temp_file.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -334,42 +385,111 @@ def save_editable_config(config_path: str, payload: dict) -> None:
 # ---------------------------------------------------------------------------
 
 class WebUiHandler(BaseHTTPRequestHandler):
-    server_version = "XiXunYunWebUI/1.1"
+    server_version = "XiXunYunWebUI/1.2"
 
     def log_message(self, format: str, *args: object) -> None:
-        # 控制台只保留精简日志，避免每个请求刷屏。
+        # 只记录失败请求：正常请求不写日志，避免容器日志文件无限增长。
+        status = getattr(self, "_last_status", 200)
+        if status < 400:
+            return
         print(f"[webui] {self.address_string()} {format % args}", flush=True)
 
+    # ------------------------------------------------------------------
+    # 基础工具
+    # ------------------------------------------------------------------
     def _config_path(self) -> str:
         return str(getattr(self.server, "config_path"))
 
+    def _auth(self) -> WebUiAuth:
+        return getattr(self.server, "auth")
+
+    def _client_ip(self) -> str:
+        return str(self.client_address[0]) if self.client_address else "unknown"
+
+    def _is_authenticated(self) -> bool:
+        cookies = parse_cookie_header(self.headers.get("Cookie"))
+        return self._auth().verify_token(cookies.get(COOKIE_NAME))
+
+    def _security_headers(self) -> None:
+        # 管理台只服务本程序页面：禁止被嵌套、禁止 MIME 嗅探、不泄漏来源。
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        )
+
     def _send_json(self, payload: object, status: int = 200) -> None:
+        self._last_status = status
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._security_headers()
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_html(self, html_text: str) -> None:
+    def _send_html(self, html_text: str, status: int = 200) -> None:
+        self._last_status = status
         body = html_text.encode("utf-8")
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._security_headers()
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_redirect(self, location: str) -> None:
+        self._last_status = 302
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self._security_headers()
+        self.end_headers()
+
+    def _unauthorized(self, is_api: bool) -> None:
+        # 接口请求返回 401 供前端跳转；页面请求直接 302 到登录页。
+        if is_api:
+            self._send_json(
+                {"ok": False, "error": "未登录或登录已过期，请重新登录"}, status=401
+            )
+        else:
+            self._send_redirect("/login")
 
     def _read_json_body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0:
             return {}
+        if length > MAX_REQUEST_BODY_BYTES:
+            raise ValueError("请求体过大")
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
         return payload if isinstance(payload, dict) else {}
 
+    # ------------------------------------------------------------------
+    # GET
+    # ------------------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        is_api = path.startswith("/api/")
+
+        if path == "/login":
+            # 已登录用户访问登录页时直接回到首页，避免重复登录。
+            if self._is_authenticated():
+                self._send_redirect("/")
+                return
+            self._send_html(LOGIN_HTML)
+            return
+
+        if not self._is_authenticated():
+            self._unauthorized(is_api)
+            return
+
         if path == "/":
             self._send_html(INDEX_HTML)
             return
@@ -408,8 +528,26 @@ class WebUiHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"ok": False, "error": "未知路径"}, status=404)
 
+    # ------------------------------------------------------------------
+    # POST
+    # ------------------------------------------------------------------
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+
+        if path == "/api/login":
+            self._handle_login()
+            return
+        if path == "/api/logout":
+            # 退出登录：清除会话 Cookie，前端收到后跳转登录页。
+            self._send_json_with_cookie(
+                {"ok": True, "message": "已退出登录"}, build_clear_cookie()
+            )
+            return
+
+        if not self._is_authenticated():
+            self._unauthorized(True)
+            return
+
         try:
             payload = self._read_json_body()
         except Exception as exc:  # noqa: BLE001
@@ -449,12 +587,64 @@ class WebUiHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"ok": False, "error": "未知路径"}, status=404)
 
+    def _handle_login(self) -> None:
+        auth = self._auth()
+        source = self._client_ip()
+
+        # 先检查限流状态，被锁定时不再比对密码，避免暴力猜测。
+        remaining = auth.lock_remaining(source)
+        if remaining > 0:
+            self._send_json(
+                {"ok": False, "error": f"尝试次数过多，请 {remaining} 秒后再试"},
+                status=429,
+            )
+            return
+
+        try:
+            payload = self._read_json_body()
+        except Exception:  # noqa: BLE001
+            self._send_json({"ok": False, "error": "请求体不是合法 JSON"}, status=400)
+            return
+
+        password = str(payload.get("password", ""))
+        if not auth.verify_password(password):
+            auth.record_failure(source)
+            self._send_json({"ok": False, "error": "密码错误"}, status=401)
+            return
+
+        auth.reset_failures(source)
+        token = auth.issue_token()
+        self._send_json_with_cookie(
+            {"ok": True, "message": "登录成功"},
+            build_session_cookie(token, auth.session_seconds),
+        )
+
+    def _send_json_with_cookie(self, payload: object, cookie: str, status: int = 200) -> None:
+        # 带 Set-Cookie 的 JSON 响应：登录与退出都需要写会话 Cookie。
+        self._last_status = status
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Set-Cookie", cookie)
+        self._security_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class WebUiServer(ThreadingHTTPServer):
+    # 后台线程设为守护线程，退出时不会被挂起的请求阻塞；
+    # 端口复用让重启（容器重启、Ctrl+C 后立刻再起）不会报 Address already in use。
+    daemon_threads = True
+    allow_reuse_address = True
+
 
 # ---------------------------------------------------------------------------
 # 页面
 # ---------------------------------------------------------------------------
 
-from webui_html import INDEX_HTML  # 页面模板已拆分到 webui_html.py，便于独立维护与视觉调整
+from webui_html import INDEX_HTML, LOGIN_HTML  # noqa: E402  页面模板拆分在 webui_html.py
 
 
 def main() -> int:
@@ -466,15 +656,27 @@ def main() -> int:
         print(f"配置文件不存在: {config_path}")
         return 1
 
-    server = ThreadingHTTPServer((args.host, args.port), WebUiHandler)
+    # 密码来源：命令行 > 环境变量 > 配置文件 > 默认 admin。
+    password = resolve_password(
+        args.password, str(config_path), os.getenv("XIXUNYUN_WEBUI_PASSWORD")
+    )
+    session_hours = resolve_session_hours(args.session_hours, str(config_path))
+    auth = WebUiAuth(password, session_hours=session_hours)
+
+    server = WebUiServer((args.host, args.port), WebUiHandler)
     server.config_path = str(config_path)  # type: ignore[attr-defined]
+    server.auth = auth  # type: ignore[attr-defined]
     url = f"http://{args.host}:{args.port}/"
     print("=" * 56)
     print("习讯云管理台已启动")
     print(f"  访问地址: {url}")
     print(f"  配置文件: {config_path}")
+    print(f"  登录密码: {'默认密码 admin' if auth.is_default_password() else '已自定义'}"
+          f"（有效期 {auth.session_seconds // 3600} 小时）")
+    if auth.is_default_password():
+        print("  提醒: 仍在使用默认密码 admin，建议用 --password 或配置 webui.password 修改")
     if args.host not in {"127.0.0.1", "localhost"}:
-        print("  警告: 当前监听地址不是本机回环地址，配置中包含账号密码，请勿暴露到公网！")
+        print("  警告: 当前监听地址不是本机回环地址，请确保已修改默认密码并限制访问来源！")
     print("  按 Ctrl+C 停止")
     print("=" * 56)
     try:

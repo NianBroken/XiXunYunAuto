@@ -30,6 +30,8 @@ REPO_ROOT = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from support.retention import write_json_atomic  # noqa: E402
+
 # 调度状态文件与配置文件同目录，记录每个任务最近一次成功执行日期。
 STATE_FILE_NAME = "scheduler_state.json"
 
@@ -101,13 +103,67 @@ def load_state(state_path: Path) -> dict:
 
 
 def save_state(state_path: Path, state: dict) -> None:
+    # 原子写入：先写临时文件再替换，避免进程被容器强杀时留下半截 JSON，
+    # 半截状态文件会导致当天去重信息丢失，进而可能重复签到。
     try:
-        state_path.write_text(
-            json.dumps(state, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        write_json_atomic(state_path, state)
     except OSError as exc:
         log(f"警告: 调度状态保存失败 {exc}")
+
+
+def prune_state(state: dict, now: datetime, keep_days: int = 30) -> bool:
+    """裁剪状态文件，避免 planned / warned / last 无限累积。
+
+    只保留最近 keep_days 天内的记录；跨天后旧日期条目对去重没有任何作用，
+    长期运行（尤其是容器里）会让状态文件缓慢膨胀。
+    返回 True 表示发生了裁剪。
+    """
+    today = now.date()
+    cutoff = today - timedelta(days=keep_days)
+    changed = False
+
+    planned = state.get("planned")
+    if isinstance(planned, dict):
+        for name in list(planned):
+            entry = planned[name]
+            entry_date = _entry_date(entry)
+            if entry_date is None or entry_date < cutoff:
+                planned.pop(name, None)
+                changed = True
+
+    warned = state.get("warned")
+    if isinstance(warned, dict):
+        for name in list(warned):
+            entry_date = _entry_date(warned[name])
+            if entry_date is None or entry_date < cutoff:
+                warned.pop(name, None)
+                changed = True
+
+    last = state.get("last")
+    if isinstance(last, dict):
+        for name in list(last):
+            entry_date = _entry_date(last[name])
+            if entry_date is None or entry_date < cutoff:
+                last.pop(name, None)
+                changed = True
+
+    return changed
+
+
+def _entry_date(entry: object):  # type: ignore[no-untyped-def]
+    # 状态条目可能是 {"date": "YYYY-MM-DD", ...}，也可能只是日期字符串。
+    from datetime import date as _date
+
+    if isinstance(entry, dict):
+        text = str(entry.get("date", "")).strip()
+    else:
+        text = str(entry or "").strip()
+    if not text:
+        return None
+    try:
+        return _date.fromisoformat(text[:10])
+    except ValueError:
+        return None
 
 
 def scheduled_datetime(now: datetime, time_text: str) -> datetime:
@@ -355,6 +411,9 @@ def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
     moment = now_in_timezone(config.runtime.timezone_name)
     state_path = state_path_for(config_path)
     state = load_state(state_path)
+    # 每轮扫描顺手裁剪过期状态，避免状态文件随运行时间无限增长。
+    if prune_state(state, moment):
+        save_state(state_path, state)
     holiday_calendar = load_calendar(Path(config_path).resolve().parent)
     warn_if_holiday_data_missing(schedule, moment, state, state_path, holiday_calendar)
     executed = 0

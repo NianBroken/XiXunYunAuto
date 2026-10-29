@@ -35,6 +35,15 @@ EXCLUDE_DIRS = {
     "img",
     ".idea",
     ".vscode",
+    # Docker 部署的数据目录（配置、状态与运行产物），不应进入分发包。
+    "data",
+    "venv",
+    ".venv",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    # 本地助手工作目录（项目记忆等），与运行无关。
+    ".workbuddy-ai",
 }
 EXCLUDE_FILE_NAMES = {
     "config/config.json.bak",
