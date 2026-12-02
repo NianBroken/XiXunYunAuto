@@ -456,6 +456,7 @@ def read_editable_config(config_path: str) -> dict:
                 "theme_day",
                 "theme_week",
                 "theme_month",
+                "internship_start",
             )
         }
         | {
@@ -556,6 +557,7 @@ def save_editable_config(config_path: str, payload: dict) -> None:
             "theme_day",
             "theme_week",
             "theme_month",
+            "internship_start",
         ):
             if key in report_payload:
                 _set_spec_value(report, key, str(report_payload.get(key, "")).strip())

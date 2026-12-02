@@ -64,6 +64,8 @@ DEFAULT_REPORT_ROLE = "幼儿园小班老师实习生"
 DEFAULT_REPORT_THEME = "在幼儿园做小班实习生老师"
 # 周末日报主题默认值（开启「周末生成日报」后使用）。
 DEFAULT_WEEKEND_THEME = "在家反思和学习，提升自己"
+# 实习开始时间默认值：早于该日期的报告不再统计（支持 YYYY-MM-DD 或 MM-DD）。
+DEFAULT_INTERNSHIP_START = "2026-09-01"
 # 这两个默认环境变量名分别对应整包 Secret JSON 和 GitHub Actions 手动输入的强制推送开关。
 DEFAULT_SECRET_OVERRIDES_ENV_NAME = "XIXUNYUN_SECRET_OVERRIDES_JSON"
 DEFAULT_FORCE_PUSH_ENV_NAME = "XIXUNYUN_FORCE_PUSH"
@@ -526,6 +528,9 @@ def load_config(
         ),
         weekend_theme=_read_text_setting(
             report_section, "weekend_theme", DEFAULT_WEEKEND_THEME
+        ),
+        internship_start=_read_text_setting(
+            report_section, "internship_start", DEFAULT_INTERNSHIP_START
         ),
     )
 

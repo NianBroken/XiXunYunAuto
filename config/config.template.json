@@ -335,7 +335,9 @@
     "_comment_weekend_report": "weekend_report 表示「周末生成日报」：仅在 skip_weekend 开启时生效；开启后周末仍会生成日报，并使用 weekend_theme。",
     "weekend_report": false,
     "_comment_weekend_theme": "weekend_theme 表示周末日报使用的主题，默认「在家反思和学习，提升自己」。",
-    "weekend_theme": "在家反思和学习，提升自己"
+    "weekend_theme": "在家反思和学习，提升自己",
+    "_comment_internship_start": "internship_start 表示实习开始时间（YYYY-MM-DD 或 MM-DD）：早于该日期的日报/周报/月报不再统计，默认 2026-09-01。",
+    "internship_start": "2026-09-01"
   },
   "schedule": {
     "_comment": "这个区块保存每日任务时间表，由 scheduler.py 执行。time 为 HH:MM；window 为可选随机签到时间窗（HH:MM-HH:MM，填了就在窗口内每天随机挑一个时间执行一次，time 仅作回退）；weekday 为空数组表示每天，1=周一 ... 7=周日；month_day 为每月执行日（0=不限，-1=每月最后一天，1-31=几号，超出当月天数时按最后一天执行）；action=sign 签到（sign_type/remark 指定类型）或 report 报告（business_type/role/theme/reference_history 等）；skip_holidays=true（默认，仅对签到任务生效）表示周末与法定节假日不执行，调休上班日照常执行；报告任务不使用该开关（日报/周报按 weekday 选择星期，月报按 month_day 选择每月几号）。failed_retry_interval_minutes / failed_retry_max_attempts 控制任务失败后的自动重试：默认每 10 分钟重试一次、每天最多 8 次，并且不会超过签到窗口结束时间。",

@@ -201,6 +201,8 @@ class ReportConfig:
     weekend_report: bool = False
     # weekend_theme 表示周末日报使用的主题。
     weekend_theme: str = "在家反思和学习，提升自己"
+    # internship_start 表示实习开始时间（YYYY-MM-DD 或 MM-DD），早于该日期的报告不再统计。
+    internship_start: str = "2026-09-01"
 
 
 @dataclass(slots=True)

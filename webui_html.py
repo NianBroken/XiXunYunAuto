@@ -375,6 +375,7 @@ INDEX_HTML = r"""<!doctype html>
       <label class="field"><span class="t">AI 接口 Key</span><input type="password" id="rep_api_key" placeholder="sk-..."></label>
       <label class="field"><span class="t">模型名称</span><input type="text" id="rep_model" placeholder="gpt-4o-mini / deepseek-chat …"></label>
       <label class="field" style="grid-column:1/-1"><span class="t">报告总主题 <em>所有报告共用的主题；日报/周报/月报单独主题优先</em></span><input type="text" id="rep_theme" placeholder="如：物流系统后端开发 / 电商运营数据整理" oninput="syncIdentityFromRole(false)"></label>
+      <label class="field" style="grid-column:1/-1"><span class="t">实习开始时间 <em>早于该日期的日报/周报/月报不统计</em></span><input type="date" id="rep_internship_start"></label>
       <label class="field"><span class="t">岗位角色 <em>输入身份后自动生成下面的身份提示词</em></span><input type="text" id="rep_role" placeholder="如：Java 后端开发实习生" oninput="syncIdentityFromRole(false)"></label>
       <div class="field" style="grid-column:1/-1">
         <span class="t">自我身份提示词 <em>会随每次生成注入 AI；可自由修改，修改后不再自动覆盖</em></span>
@@ -436,7 +437,7 @@ INDEX_HTML = r"""<!doctype html>
       <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
       <div>
         <h2>报告补写</h2>
-        <p class="desc">按「有上班签到、但没有对应报告」的规则，列出缺失的日报 / 周报 / 月报。勾选要补写的日期 → 生成预览 → 核对内容后确认提交。周报、月报只统计已经结束的周期。</p>
+        <p class="desc">按「实习期内每天都有日报」的规则统计：从首次签到日到今天，逐日核对是否已提交日报；周末按「周末不上班 / 周末生成日报」设置计入或排除。周报、月报只统计已经结束的周期。</p>
       </div>
     </div>
     <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -878,6 +879,7 @@ function applyConfigToForm(cfg){
     rep_base_url: cfg.report.base_url,
     rep_role: cfg.report.role, rep_identity: cfg.report.identity,
     rep_theme: cfg.report.theme, rep_theme_day: cfg.report.theme_day,
+    rep_internship_start: cfg.report.internship_start,
     rep_theme_week: cfg.report.theme_week, rep_theme_month: cfg.report.theme_month,
     rep_weekend_theme: cfg.report.weekend_theme,
     api_app_version: cfg.api.app_version, api_platform: cfg.api.platform,
@@ -1077,6 +1079,7 @@ function collectConfig(){
       role: $('rep_role').value,
       identity: $('rep_identity').value,
       theme: $('rep_theme').value,
+      internship_start: $('rep_internship_start').value,
       theme_day: $('rep_theme_day').value, theme_week: $('rep_theme_week').value,
       theme_month: $('rep_theme_month').value,
       skip_weekend: $('rep_skip_weekend').checked,

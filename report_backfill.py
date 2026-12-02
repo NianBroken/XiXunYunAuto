@@ -1,12 +1,13 @@
 # 报告补写：扫描「只签到、没写日报/周报/月报」的日期，并支持一键补写。
 #
 # 判定口径（与习讯云客户端一致）：
-#   1. 以「有上班签到的日期」作为应写日报的日期（signin40/homepage 的 sign_in_month）；
+#   1. 日报候选 = 实习期内（首次签到日 ~ 今天）的每个自然日；
+#      周末是否计入由 report.skip_weekend / weekend_report 决定，不要求当天必须有签到记录；
 #   2. 已提交报告用 Reports/StudentSearch 拉列表，再用 Reports/Detail 取真实起止日期
-#      （列表接口不返回日期，必须走详情）；
-#   3. 日报：签到日没有对应日报；
-#      周报：包含签到日、且已结束的自然周（周一~周日）没有对应周报；
-#      月报：包含签到日、且已结束的自然月没有对应月报。
+#      （列表接口不返回日期，必须走详情）；详情缓存 6 小时后自动重取，报告被编辑或删除会同步修正；
+#   3. 日报：候选日没有对应日报；
+#      周报：包含候选日、且已结束的自然周（周一~周日）没有对应周报；
+#      月报：包含候选日、且已结束的自然月没有对应月报。
 #
 # 详情结果会缓存在配置目录 report_index.json，后续扫描只补查新增报告，避免每次都打满接口。
 from __future__ import annotations
@@ -37,6 +38,10 @@ DEFAULT_SCAN_MONTHS = 6
 DETAIL_INTERVAL_SECONDS = 0.45
 # 每次提交之间的间隔。
 SUBMIT_INTERVAL_SECONDS = 1.2
+# 报告详情缓存有效期：超过后重新读取（报告可能被编辑，起止日期会变）。
+INDEX_TTL_SECONDS = 6 * 3600
+# 本地乐观条目（刚提交、列表尚未返回）的有效期。
+LOCAL_ENTRY_TTL_SECONDS = 2 * 3600
 
 
 @dataclass(slots=True)
@@ -90,6 +95,32 @@ def save_index(config_path: str, index: dict[str, Any]) -> None:
     )
 
 
+def resolve_internship_start(value: str, today: date) -> date | None:
+    # 实习开始时间：支持 YYYY-MM-DD / YYYY/MM/DD / MM-DD。
+    # MM-DD 取最近一次（今天在 9 月前则取上一年），避免跨年后起始日跑到未来。
+    text = (value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    for fmt in ("%m-%d", "%m/%d"):
+        try:
+            month_day = datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        try:
+            candidate = date(today.year, month_day.month, month_day.day)
+            if candidate > today:
+                candidate = date(today.year - 1, month_day.month, month_day.day)
+        except ValueError:
+            return None
+        return candidate
+    return None
+
+
 def _month_keys(count: int, today: date) -> list[str]:
     keys: list[str] = []
     cursor = today.replace(day=1)
@@ -99,11 +130,12 @@ def _month_keys(count: int, today: date) -> list[str]:
     return list(reversed(keys))
 
 
-def _detail_entry(item) -> dict[str, str]:
+def _detail_entry(item) -> dict[str, Any]:
     return {
         "type": item.business_type,
         "start": item.start_date.isoformat() if item.start_date else "",
         "end": item.end_date.isoformat() if item.end_date else "",
+        "fetched_at": time.time(),
     }
 
 
@@ -114,19 +146,46 @@ def refresh_index(
     refresh: bool = False,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     # 拉取三种报告的列表与详情，返回索引和每种报告的已提交数量。
+    # 索引会与服务端列表对账：报告被删除时移除条目，条目过期时重新读取详情
+    # （报告被编辑后起止日期会变，只缓存 id 不刷新会误判缺失）。
     index = load_index(config_path)
     reports: dict[str, Any] = index.setdefault("reports", {})
     if refresh:
         reports.clear()
+    now_ts = time.time()
     totals: dict[str, int] = {}
+    current_ids: set[str] = set()
     pending: list[tuple[str, str]] = []
     for business_type in ("day", "week", "month"):
         items = api.all_reports(business_type)
         totals[business_type] = len(items)
         for item in items:
-            if item.report_id not in reports:
+            current_ids.add(item.report_id)
+            entry = reports.get(item.report_id)
+            if not isinstance(entry, dict):
+                pending.append((business_type, item.report_id))
+                continue
+            try:
+                fetched_at = float(entry.get("fetched_at") or 0)
+            except (TypeError, ValueError):
+                fetched_at = 0
+            if now_ts - fetched_at > INDEX_TTL_SECONDS:
                 pending.append((business_type, item.report_id))
         time.sleep(0.5)
+
+    # 对账：服务端已删除的报告要从索引里移除，否则会一直算作「已提交」。
+    for report_id in list(reports):
+        entry = reports[report_id]
+        if report_id.startswith("local-"):
+            try:
+                fetched_at = float((entry or {}).get("fetched_at") or 0)
+            except (TypeError, ValueError):
+                fetched_at = 0
+            if now_ts - fetched_at > LOCAL_ENTRY_TTL_SECONDS:
+                reports.pop(report_id, None)
+            continue
+        if report_id not in current_ids:
+            reports.pop(report_id, None)
 
     total_pending = len(pending)
     for position, (business_type, report_id) in enumerate(pending, start=1):
@@ -178,7 +237,7 @@ def _covered_sets(index: dict[str, Any]) -> tuple[set[date], set[date], set[tupl
 
 
 def collect_missing(
-    sign_days: list[date],
+    candidate_days: list[date],
     index: dict[str, Any],
     today: date,
     skip_weekend: bool = False,
@@ -189,7 +248,7 @@ def collect_missing(
     seen_weeks: set[date] = set()
     seen_months: set[tuple[int, int]] = set()
 
-    for day in sorted(set(sign_days)):
+    for day in sorted(set(candidate_days)):
         if day > today:
             continue
         # 「周末不上班」：周末不计入应写日报的日期；开启「周末生成日报」后恢复正常统计。
@@ -254,8 +313,22 @@ def _scan_with_api(
             pass
         time.sleep(0.4)
 
+    # 日报候选：实习期内（首次签到日与「实习开始时间」较晚者 ~ 今天）的每个自然日。
+    # 周末是否计入由 report.skip_weekend / weekend_report 决定，不再要求当天必须有签到记录。
+    start_limit = resolve_internship_start(
+        str(getattr(config.report, "internship_start", "") or ""), today
+    )
+    candidate_days: set[date] = set()
+    if sign_days:
+        cursor = min(sign_days)
+        if start_limit is not None and cursor < start_limit:
+            cursor = start_limit
+        while cursor <= today:
+            candidate_days.add(cursor)
+            cursor += timedelta(days=1)
+
     missing = collect_missing(
-        sorted(sign_days),
+        sorted(candidate_days),
         index,
         today,
         skip_weekend=bool(getattr(config.report, "skip_weekend", False)),
@@ -264,6 +337,7 @@ def _scan_with_api(
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "months": month_keys,
+        "internship_start": start_limit.isoformat() if start_limit else "",
         "sign_day_count": len(sign_days),
         "submitted": totals,
         "counts": {key: len(value) for key, value in missing.items()},
@@ -521,6 +595,7 @@ def submit_drafts(
                         "type": business_type,
                         "start": start.isoformat(),
                         "end": end.isoformat(),
+                        "fetched_at": time.time(),
                     }
                     save_index(config.config_path, index)
                 else:

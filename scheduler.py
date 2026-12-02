@@ -476,6 +476,18 @@ def _skip_weekend_daily_report(task, config, now: datetime) -> bool:  # type: ig
     return now.weekday() >= 5
 
 
+def _before_internship_start(config, now: datetime) -> bool:  # type: ignore[no-untyped-def]
+    # 早于「实习开始时间」的日期不生成报告。
+    try:
+        from report_backfill import resolve_internship_start
+    except Exception:  # noqa: BLE001
+        return False
+    start = resolve_internship_start(
+        str(getattr(config.report, "internship_start", "") or ""), now.date()
+    )
+    return start is not None and now.date() < start
+
+
 def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
     # 单次扫描：找出并顺序执行所有到期任务，返回执行数量。
     from support.china_holidays import load_calendar
@@ -499,6 +511,10 @@ def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
         if not matches_day(task, moment, holiday_calendar):
             continue
         if _skip_weekend_daily_report(task, config, moment):
+            continue
+        if getattr(task, "action", "") == "report" and _before_internship_start(
+            config, moment
+        ):
             continue
         planned_time = planned_time_for(task, moment, state, state_path)
         if not is_due(
