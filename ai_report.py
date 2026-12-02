@@ -551,6 +551,13 @@ def login_with_config(config, timeout: int) -> str:  # type: ignore[no-untyped-d
         app.apply_login_snapshot(login_result, snapshot)
         if not snapshot.token:
             raise RuntimeError("登录成功但未取到 token")
+        # 共享会话：写入配置目录，后续报告接口直接复用，减少重复登录。
+        try:
+            from support.session_store import save_token
+
+            save_token(config.config_path, snapshot.token)
+        except Exception:  # noqa: BLE001
+            pass
         return snapshot.token
     finally:
         client.close()

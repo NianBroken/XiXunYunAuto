@@ -236,6 +236,54 @@ def _covered_sets(index: dict[str, Any]) -> tuple[set[date], set[date], set[tupl
     return covered_days, covered_weeks, covered_months
 
 
+def build_period_tasks(
+    business_type: str, start: date, end: date
+) -> list[dict[str, str]]:
+    # 手动指定周期：按类型展开成待生成条目（不检查是否已有报告）。
+    tasks: list[dict[str, str]] = []
+    if end < start:
+        return tasks
+    if business_type == "day":
+        cursor = start
+        while cursor <= end:
+            tasks.append(
+                {
+                    "type": "day",
+                    "start": cursor.isoformat(),
+                    "end": cursor.isoformat(),
+                    "label": cursor.isoformat(),
+                }
+            )
+            cursor += timedelta(days=1)
+    elif business_type == "week":
+        cursor = week_range(start)[0]
+        while cursor <= end:
+            week_start, week_end = week_range(cursor)
+            tasks.append(
+                {
+                    "type": "week",
+                    "start": week_start.isoformat(),
+                    "end": week_end.isoformat(),
+                    "label": f"{week_start.isoformat()} ~ {week_end.isoformat()}",
+                }
+            )
+            cursor = week_end + timedelta(days=1)
+    else:
+        cursor = start.replace(day=1)
+        while cursor <= end:
+            month_start, month_end = month_range(cursor)
+            tasks.append(
+                {
+                    "type": "month",
+                    "start": month_start.isoformat(),
+                    "end": month_end.isoformat(),
+                    "label": month_start.strftime("%Y-%m"),
+                }
+            )
+            cursor = month_end + timedelta(days=1)
+    return tasks
+
+
 def collect_missing(
     candidate_days: list[date],
     index: dict[str, Any],
@@ -334,6 +382,7 @@ def _scan_with_api(
         skip_weekend=bool(getattr(config.report, "skip_weekend", False)),
         weekend_report=bool(getattr(config.report, "weekend_report", False)),
     )
+    covered_days, covered_weeks, covered_months = _covered_sets(index)
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "months": month_keys,
@@ -343,6 +392,11 @@ def _scan_with_api(
         "counts": {key: len(value) for key, value in missing.items()},
         "items": {
             key: [item.to_dict() for item in value] for key, value in missing.items()
+        },
+        # 已提交周期：方便核对某个周/月为什么没出现在缺失列表里。
+        "covered": {
+            "week": [d.isoformat() for d in sorted(covered_weeks)],
+            "month": [f"{year}-{month:02d}" for year, month in sorted(covered_months)],
         },
     }
 

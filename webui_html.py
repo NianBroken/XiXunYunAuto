@@ -121,6 +121,19 @@ INDEX_HTML = r"""<!doctype html>
     background:var(--card);border:1px solid var(--border);border-radius:var(--radius-sm);
     transition:border-color .15s,box-shadow .15s;appearance:none;
   }
+  /* 日期选择器单独写一套，保留原生日历图标但统一尺寸与配色 */
+  input[type=date]{
+    width:100%;height:32px;padding:0 8px 0 11px;font-size:13px;color:var(--text);
+    background:var(--card);border:1px solid var(--border);border-radius:var(--radius-sm);
+    transition:border-color .15s,box-shadow .15s;font-variant-numeric:tabular-nums;
+  }
+  input[type=date]:hover{border-color:var(--primary-hover)}
+  input[type=date]:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 2px rgba(5,145,255,.1)}
+  input[type=date]::-webkit-calendar-picker-indicator{
+    opacity:.45;cursor:pointer;transition:opacity .15s;
+  }
+  input[type=date]:hover::-webkit-calendar-picker-indicator{opacity:.9}
+  input[type=date]::-webkit-datetime-edit{color:var(--text)}
   input:hover,select:hover{border-color:var(--primary-hover)}
   input:focus,select:focus{
     outline:none;border-color:var(--primary);box-shadow:0 0 0 2px rgba(5,145,255,.1);
@@ -451,6 +464,18 @@ INDEX_HTML = r"""<!doctype html>
     <div class="hint" id="bfProgress" style="margin:10px 0">尚未扫描：点击「扫描缺失报告」开始。</div>
     <div id="bfStats" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px"></div>
     <div id="bfLists" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px"></div>
+    <div class="hint" style="margin-top:14px">手动补写指定周期（即使已有报告也会生成预览，可用于重写）：</div>
+    <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+      <label class="field" style="width:110px"><span class="t">类型</span><select id="bfManualType">
+        <option value="day">日报</option>
+        <option value="week">周报</option>
+        <option value="month">月报</option>
+      </select></label>
+      <label class="field" style="width:160px"><span class="t">开始日期</span><input type="date" id="bfManualStart"></label>
+      <label class="field" style="width:160px"><span class="t">结束日期 <em>留空=同开始</em></span><input type="date" id="bfManualEnd"></label>
+      <button class="btn ghost" onclick="startManualBackfill()">生成预览</button>
+    </div>
+    <div id="bfCovered" class="hint" style="margin-top:10px"></div>
     <div class="console" style="margin-top:12px">
       <div class="bar">执行日志</div>
       <pre id="bfLog">（暂无日志）</pre>
@@ -955,6 +980,17 @@ function buildTaskCard(task){
   const days = new Set((task.weekday || []).map(String));
   node.querySelectorAll('.t-day').forEach(cb => { cb.checked = days.has(cb.value); });
 
+  // 周报只允许选一天：勾选某天时自动取消其他天。
+  const dayBoxes = Array.from(node.querySelectorAll('.t-day'));
+  dayBoxes.forEach(cb => {
+    cb.addEventListener('change', () => {
+      const isWeekly = q('.t-action').value === 'report' && q('.t-business').value === 'week';
+      if (isWeekly && cb.checked) {
+        dayBoxes.forEach(other => { if (other !== cb) other.checked = false; });
+      }
+    });
+  });
+
   const toggle = () => {
     const action = q('.t-action').value;
     const isSign = action === 'sign';
@@ -971,7 +1007,7 @@ function buildTaskCard(task){
     if (isSign) {
       weekdayLabel.textContent = '执行日（不勾选 = 每天）：';
     } else if (business === 'week') {
-      weekdayLabel.textContent = '每周哪一天生成（不勾选默认周五）：';
+      weekdayLabel.textContent = '每周哪一天生成（单选，不勾选默认周五）：';
     } else {
       weekdayLabel.textContent = '每周哪几天生成（不勾选 = 每天）：';
     }
@@ -979,9 +1015,15 @@ function buildTaskCard(task){
     if (monthDayLabel) {
       monthDayLabel.textContent = isMonthly ? '每月几号执行（-1=月末）' : '每月执行日（0=不限，-1=月末）';
     }
-    if (!isSign && business === 'week' && !node.querySelector('.t-day:checked')) {
-      const friday = node.querySelector('.t-day[value="5"]');
-      if (friday) friday.checked = true;
+    if (!isSign && business === 'week') {
+      // 周报只能选一天：没有勾选时默认周五，多选时只保留第一个。
+      const checked = Array.from(node.querySelectorAll('.t-day:checked'));
+      if (checked.length === 0) {
+        const friday = node.querySelector('.t-day[value="5"]');
+        if (friday) friday.checked = true;
+      } else if (checked.length > 1) {
+        checked.slice(1).forEach(cb => { cb.checked = false; });
+      }
     }
     if (isMonthly) {
       node.querySelectorAll('.t-day').forEach(cb => { cb.checked = false; });
@@ -1014,6 +1056,10 @@ function collectTasks(){
     const isSign = action === 'sign';
     const business = q('.t-business').value;
     const isMonthly = !isSign && business === 'month';
+    const selectedDays = Array.from(node.querySelectorAll('.t-day:checked')).map(cb => parseInt(cb.value, 10));
+    const weekday = isMonthly
+      ? []
+      : (business === 'week' && selectedDays.length > 1 ? [selectedDays[0]] : selectedDays);
     return {
       name: q('.t-name').value.trim(),
       enabled: q('.t-enabled').checked,
@@ -1021,10 +1067,8 @@ function collectTasks(){
       skip_holidays: isSign ? q('.t-skip-holidays').checked : false,
       time: q('.t-time').value || '07:00',
       window: q('.t-window').value.trim(),
-      // 月报按「每月几号」执行，不使用星期；日报/周报按星期。
-      weekday: isMonthly
-        ? []
-        : Array.from(node.querySelectorAll('.t-day:checked')).map(cb => parseInt(cb.value, 10)),
+      // 月报按「每月几号」执行，不使用星期；日报按星期，周报只取一天。
+      weekday,
       month_day: isSign || isMonthly ? parseInt(q('.t-month-day').value || '0', 10) : 0,
       action,
       sign_type: signSelect.value.trim(),
@@ -1203,6 +1247,18 @@ function bfRenderStats(scan){
       + '<div style="font-weight:600;margin-bottom:8px">' + label + '缺失（' + items.length + '）</div>'
       + pills + '</div>';
   }).join('');
+  const covered = scan.covered || {};
+  const weekList = covered.week || [];
+  const monthList = covered.month || [];
+  const parts = [];
+  if (weekList.length) parts.push('<b>周报</b> ' + weekList.join('、'));
+  if (monthList.length) parts.push('<b>月报</b> ' + monthList.join('、'));
+  const coveredEl = $('bfCovered');
+  if (coveredEl) {
+    coveredEl.innerHTML = parts.length
+      ? ('已提交周期：' + parts.join('；'))
+      : '已提交周期：（暂无）';
+  }
   bfUpdateSelection();
 }
 
@@ -1283,6 +1339,74 @@ async function startBackfillPreview(){
     if (!data.ok) { toast(data.message || '启动失败', false); return; }
     toast('正在生成 ' + items.length + ' 篇报告内容');
     bfLog('正在生成报告内容，完成后会弹出预览……');
+    bfStartPolling();
+  } catch (err) { toast('启动失败: ' + err, false); }
+}
+
+/* ---------- 手动指定周期（可重写已有报告） ---------- */
+function bfParseDate(text){
+  const parts = String(text || '').split('-').map(Number);
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
+function bfFormatDate(d){
+  const pad = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+
+function bfWeekStart(d){
+  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const offset = (copy.getDay() + 6) % 7;
+  copy.setDate(copy.getDate() - offset);
+  return copy;
+}
+
+function bfBuildManualItems(type, startText, endText){
+  const start = bfParseDate(startText);
+  const end = endText ? bfParseDate(endText) : start;
+  const items = [];
+  if (type === 'day') {
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      const s = bfFormatDate(d);
+      items.push({ type: 'day', start: s, end: s, label: s });
+    }
+  } else if (type === 'week') {
+    for (let d = bfWeekStart(start); d <= end; d.setDate(d.getDate() + 7)) {
+      const ws = bfFormatDate(d);
+      const we = bfFormatDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 6));
+      items.push({ type: 'week', start: ws, end: we, label: ws + ' ~ ' + we });
+    }
+  } else {
+    let d = new Date(start.getFullYear(), start.getMonth(), 1);
+    while (d <= end) {
+      const ms = bfFormatDate(d);
+      const me = bfFormatDate(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+      items.push({ type: 'month', start: ms, end: me, label: ms.slice(0, 7) });
+      d = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+    }
+  }
+  return items;
+}
+
+async function startManualBackfill(){
+  const type = $('bfManualType').value;
+  const start = $('bfManualStart').value;
+  const end = $('bfManualEnd').value;
+  if (!start) { toast('请选择开始日期', false); return; }
+  if (end && end < start) { toast('结束日期不能早于开始日期', false); return; }
+  const items = bfBuildManualItems(type, start, end);
+  if (!items.length) { toast('没有可生成的时间段', false); return; }
+  BF_DISMISSED = 0;
+  try {
+    const res = await fetch('/api/backfill/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items })
+    });
+    const data = await res.json();
+    if (!data.ok) { toast(data.message || '启动失败', false); return; }
+    toast('正在生成 ' + items.length + ' 篇预览');
+    bfLog('正在生成手动指定周期的报告内容，完成后会弹出预览……');
     bfStartPolling();
   } catch (err) { toast('启动失败: ' + err, false); }
 }

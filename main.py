@@ -249,6 +249,16 @@ def main(config_overrides: dict[str, str] | None = None) -> int:
         )
         apply_login_snapshot(login_result, snapshot)
 
+        # 登录成功后把 token 保存到配置目录，供 WebUI / 报告补写复用，
+        # 避免每个进程各登录一次把手机端会话挤掉。
+        if snapshot.token:
+            try:
+                from support.session_store import save_token
+
+                save_token(config.config_path, snapshot.token)
+            except Exception:  # noqa: BLE001
+                pass
+
         # 第一次签到查询用来确认当天是否已签，并收集发起签到需要的资源字段。
         initial_sign_home = query_sign_home(
             api_client,

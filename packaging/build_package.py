@@ -56,6 +56,7 @@ EXCLUDE_FILE_NAMES = {
     "config/scheduler_state.json",
     "config/report_history.json",
     "config/report_index.json",
+    "config/session_token.json",
 }
 EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".har"}
 

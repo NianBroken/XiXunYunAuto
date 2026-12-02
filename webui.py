@@ -316,13 +316,15 @@ def fetch_school_list(refresh: bool = False) -> list[dict]:
     return schools
 
 
-def fetch_mark_list_cached(config_path: str, refresh: bool = False) -> list[dict]:
+def fetch_mark_list_cached(
+    config_path: str, refresh: bool = False, allow_login: bool = False
+) -> list[dict]:
     # 登录账号获取签到类型列表（mark_list），带进程内缓存。
     if _MARK_LIST_CACHE["data"] and not refresh:
         return _MARK_LIST_CACHE["data"]
     import query_status
 
-    marks = query_status.fetch_mark_list(config_path)
+    marks = query_status.fetch_mark_list(config_path, allow_login=allow_login)
     _MARK_LIST_CACHE["data"] = marks
     return marks
 
@@ -761,7 +763,12 @@ class WebUiHandler(BaseHTTPRequestHandler):
                 try:
                     refresh = "refresh=1" in self.path
                     with contextlib.redirect_stdout(buffer):
-                        marks = fetch_mark_list_cached(self._config_path(), refresh=refresh)
+                        marks = fetch_mark_list_cached(
+                            self._config_path(),
+                            refresh=refresh,
+                            # 只有用户主动点「同步账号类型」才允许登录。
+                            allow_login=refresh,
+                        )
                     self._send_json({"ok": True, "marks": marks})
                 except Exception as exc:  # noqa: BLE001
                     self._send_json({"ok": False, "error": str(exc)}, status=500)

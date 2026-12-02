@@ -30,6 +30,7 @@ from api.client import ApiClient, format_business_error
 from api.endpoints import EndpointDefinition, build_app_headers, build_common_app_params
 from core.models import ApiCallResult, ResolvedConfig
 from support.response_recorder import ResponseRecorder
+from support.session_store import clear_token, load_token, save_token
 
 API_BASE = "https://api.xixunyun.com"
 SEARCH_URL = f"{API_BASE}/Reports/StudentSearch"
@@ -54,7 +55,8 @@ SIGN_TYPE_ON_DUTY = "0"
 # 同一进程内复用 token，避免每次扫描都重新登录。
 _TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 _TOKEN_LOCK = threading.Lock()
-TOKEN_TTL_SECONDS = 25 * 60
+# 内存缓存有效期；磁盘上的 session_token.json 才是跨进程复用的主来源。
+TOKEN_TTL_SECONDS = 12 * 60 * 60
 
 # 服务端「会话已失效」业务码：HTTP 仍是 200，需要重新登录后重试。
 SESSION_EXPIRED_CODES = {40510}
@@ -118,8 +120,13 @@ class ReportItem:
 
 class ReportApi:
     # 报告接口客户端：统一处理 token、公共参数和限流退避。
-    def __init__(self, config: ResolvedConfig, token: str = "") -> None:
+    def __init__(
+        self, config: ResolvedConfig, token: str = "", allow_login: bool = True
+    ) -> None:
         self.config = config
+        # allow_login=False 时只使用已保存的会话，不会自动登录
+        # （页面加载这类被动请求不应把手机端挤下线）。
+        self.allow_login = allow_login
         self.token = token or self._cached_token()
         self.client = ApiClient(
             config.runtime.request_timeout_seconds,
@@ -151,21 +158,39 @@ class ReportApi:
             cached = _TOKEN_CACHE.get(key)
             if cached and cached[1] > time.time():
                 return cached[0]
-        return ""
+        # 内存没有时读磁盘：WebUI / 调度器 / 命令行共用同一份 token，
+        # 避免每个进程各登录一次把手机端会话挤掉。
+        stored = load_token(self.config.config_path)
+        if stored:
+            with _TOKEN_LOCK:
+                _TOKEN_CACHE[key] = (stored, time.time() + TOKEN_TTL_SECONDS)
+        return stored
 
     @staticmethod
     def remember_token(config_path: str, token: str) -> None:
         with _TOKEN_LOCK:
-            _TOKEN_CACHE[str(config_path)] = (token, time.time() + TOKEN_TTL_SECONDS)
+            _TOKEN_CACHE[str(config_path)] = (
+                token,
+                time.time() + TOKEN_TTL_SECONDS,
+            )
+        save_token(config_path, token)
 
     @staticmethod
     def forget_token(config_path: str) -> None:
         with _TOKEN_LOCK:
             _TOKEN_CACHE.pop(str(config_path), None)
+        clear_token(config_path)
 
     def ensure_token(self) -> str:
+        # 其他进程（调度器/命令行）可能已经刷新过 token，优先采用磁盘上的最新值，
+        # 避免继续使用已被挤下线的旧 token。
+        stored = load_token(self.config.config_path)
+        if stored and stored != self.token:
+            self.token = stored
         if self.token:
             return self.token
+        if not self.allow_login:
+            raise RuntimeError("没有可用的登录会话（需要先执行一次签到或手动同步）")
         # 延迟导入，避免与 ai_report / main 形成循环依赖。
         from ai_report import login_with_config
 
@@ -252,7 +277,9 @@ class ReportApi:
                 )
 
             if result.http_status in (401, 403):
-                # token 失效：清缓存重新登录后重试。
+                # token 失效：清缓存重新登录后重试；被动请求（allow_login=False）不登录。
+                if not self.allow_login:
+                    return result
                 self.forget_token(self.config.config_path)
                 self.token = ""
                 merged["token"] = self.ensure_token()
@@ -280,6 +307,8 @@ class ReportApi:
                 if code in SESSION_EXPIRED_CODES or any(
                     marker in message for marker in SESSION_EXPIRED_MARKERS
                 ):
+                    if not self.allow_login:
+                        return result
                     self.forget_token(self.config.config_path)
                     self.token = ""
                     merged["token"] = self.ensure_token()
@@ -291,6 +320,9 @@ class ReportApi:
                 return result
             time.sleep(min(1.0 * attempt, 4.0))
 
+        # 被动请求不再做兜底重试（避免触发额外登录）。
+        if not self.allow_login:
+            return result
         # 会话路径完全失败时回退到 ApiClient。
         endpoint = EndpointDefinition(
             name=name,
@@ -389,12 +421,12 @@ class ReportApi:
     # ------------------------------------------------------------------
     # 签到记录（用于判断"只签到没报告"的日期）
     # ------------------------------------------------------------------
-    def sign_days(self, month: str) -> list[date]:
-        # month 形如 2026-11；返回该月有上班签到的日期（去重升序）。
+    def homepage(self, month: str) -> dict:
+        # 签到主页数据：mark_list、sign_in_month 等。
         result = self._request(
             "GET",
             HOMEPAGE_URL,
-            "签到记录查询",
+            "签到主页查询",
             {
                 "entrance_year": "0",
                 "graduate_year": "0",
@@ -402,8 +434,13 @@ class ReportApi:
             },
         )
         if not isinstance(result.json_body, dict) or result.code != 20000:
-            raise RuntimeError(f"签到记录查询失败: {format_business_error(result)}")
-        data = result.json_body.get("data") or {}
+            raise RuntimeError(f"签到主页查询失败: {format_business_error(result)}")
+        data = result.json_body.get("data")
+        return data if isinstance(data, dict) else {}
+
+    def sign_days(self, month: str) -> list[date]:
+        # month 形如 2026-11；返回该月有上班签到的日期（去重升序）。
+        data = self.homepage(month)
         records = data.get("sign_in_month") or []
         days: set[date] = set()
         for record in records:
