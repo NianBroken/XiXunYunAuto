@@ -44,12 +44,18 @@ EXCLUDE_DIRS = {
     ".ruff_cache",
     # 本地助手工作目录（项目记忆等），与运行无关。
     ".workbuddy-ai",
+    # 逆向样本目录（IPA 体积大，且与运行无关）。
+    "app",
+    # PyInstaller 构建产物目录。
+    "build",
+    "dist_app",
 }
 EXCLUDE_FILE_NAMES = {
     "config/config.json.bak",
     "config/device_identity.json",
     "config/scheduler_state.json",
     "config/report_history.json",
+    "config/report_index.json",
 }
 EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".har"}
 

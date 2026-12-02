@@ -20,6 +20,10 @@
     "retry_attempts": 3,
     "_comment_retry_interval_seconds": "retry_interval_seconds 表示两次重试之间的等待秒数。这个值必须是大于等于 0 的整数。",
     "retry_interval_seconds": 5,
+    "_comment_rate_limit_attempts": "rate_limit_attempts 表示接口返回 HTTP 429/503 限流时额外允许的尝试次数。服务端限流按出口 IP 计时，固定 5 秒重试无效，这部分预算会按 Retry-After 或指数退避延长等待（默认 4 次约 2.5 分钟）；仍失败则交给调度器按 failed_retry_interval_minutes 继续重试。",
+    "rate_limit_attempts": 4,
+    "_comment_rate_limit_max_interval_seconds": "rate_limit_max_interval_seconds 表示限流退避时单次等待的上限秒数，避免服务端返回过大的 Retry-After 把任务挂死。",
+    "rate_limit_max_interval_seconds": 300,
     "_comment_sign_submit_delay_seconds": "sign_submit_delay_seconds 表示发起签到前的额外等待秒数。设置为 0 表示不等待。",
     "sign_submit_delay_seconds": 3,
     "_comment_raw_response_max_files": "raw_response_max_files 表示 output/raw_responses 目录最多保留多少个 TXT 原始响应文件。超出后自动删除最旧的文件，避免长期运行堆积垃圾。",
@@ -297,9 +301,19 @@
       "env_name": "OPENAI_MODEL"
     },
     "role": {
-      "_comment": "role 的 value 表示默认实习岗位角色，例如 Java 后端开发实习生。时间表任务未指定角色时使用。env_name 表示对应的环境变量名。",
-      "value": "实习生",
+      "_comment": "role 的 value 表示默认实习岗位角色，例如 幼儿园小班老师实习生。时间表任务未指定角色时使用。env_name 表示对应的环境变量名。",
+      "value": "幼儿园小班老师实习生",
       "env_name": "XIXUNYUN_REPORT_ROLE"
+    },
+    "identity": {
+      "_comment": "identity 表示自我身份提示词：在 Web「推送与报告」里输入岗位角色后自动生成、可手动修改；生成报告时会注入 AI 提示词，用于强化身份与主题认知。env_name 表示对应的环境变量名。",
+      "value": "",
+      "env_name": "XIXUNYUN_REPORT_IDENTITY"
+    },
+    "theme": {
+      "_comment": "theme 表示报告总主题：所有报告类型共用的兜底主题；日报/周报/月报单独设置的主题优先。env_name 表示对应的环境变量名。",
+      "value": "在幼儿园做小班实习生老师",
+      "env_name": "XIXUNYUN_REPORT_THEME"
     },
     "theme_day": {
       "_comment": "theme_day 的 value 表示日报单独设置的生成主题，例如实习岗位日常工作。env_name 表示对应的环境变量名。",
@@ -315,12 +329,20 @@
       "_comment": "theme_month 的 value 表示月报单独设置的生成主题，例如本月阶段性成果总结。env_name 表示对应的环境变量名。",
       "value": "",
       "env_name": "XIXUNYUN_REPORT_THEME_MONTH"
-    }
+    },
+    "_comment_skip_weekend": "skip_weekend 表示「周末不上班」：开启后周末不计入应写日报的日期（报告补写与定时日报都会跳过周末）。",
+    "skip_weekend": false,
+    "_comment_weekend_report": "weekend_report 表示「周末生成日报」：仅在 skip_weekend 开启时生效；开启后周末仍会生成日报，并使用 weekend_theme。",
+    "weekend_report": false,
+    "_comment_weekend_theme": "weekend_theme 表示周末日报使用的主题，默认「在家反思和学习，提升自己」。",
+    "weekend_theme": "在家反思和学习，提升自己"
   },
   "schedule": {
-    "_comment": "这个区块保存每日任务时间表，由 scheduler.py 执行。time 为 HH:MM；window 为可选随机签到时间窗（HH:MM-HH:MM，填了就在窗口内每天随机挑一个时间执行一次，time 仅作回退）；weekday 为空数组表示每天，1=周一 ... 7=周日；month_day 为每月执行日（0=不限，-1=每月最后一天，1-31=几号，超出当月天数时按最后一天执行）；action=sign 签到（sign_type/remark 指定类型）或 report 报告（business_type/role/theme/reference_history 等）；skip_holidays=true（默认）表示周末与法定节假日不执行，调休上班日照常执行。",
+    "_comment": "这个区块保存每日任务时间表，由 scheduler.py 执行。time 为 HH:MM；window 为可选随机签到时间窗（HH:MM-HH:MM，填了就在窗口内每天随机挑一个时间执行一次，time 仅作回退）；weekday 为空数组表示每天，1=周一 ... 7=周日；month_day 为每月执行日（0=不限，-1=每月最后一天，1-31=几号，超出当月天数时按最后一天执行）；action=sign 签到（sign_type/remark 指定类型）或 report 报告（business_type/role/theme/reference_history 等）；skip_holidays=true（默认，仅对签到任务生效）表示周末与法定节假日不执行，调休上班日照常执行；报告任务不使用该开关（日报/周报按 weekday 选择星期，月报按 month_day 选择每月几号）。failed_retry_interval_minutes / failed_retry_max_attempts 控制任务失败后的自动重试：默认每 10 分钟重试一次、每天最多 8 次，并且不会超过签到窗口结束时间。",
     "enabled": true,
     "catch_up_minutes": 30,
+    "failed_retry_interval_minutes": 10,
+    "failed_retry_max_attempts": 8,
     "tasks": [
       {
         "_comment": "示例：上班签到。window 为随机签到时间窗（HH:MM-HH:MM），当天会在窗口内随机挑一个时间执行一次（每天只随机一次并固定）；不填 window 时按 time 固定时间执行。remark 为 0 直接指定签到值；留空则按 sign_type 在 mark_list 中动态匹配。",

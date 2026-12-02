@@ -6,6 +6,7 @@ import os
 import json
 import subprocess
 import typing
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -40,6 +41,36 @@ def is_geo_blocked(result: ApiCallResult) -> bool:
         return False
     body = result.raw_text or ""
     return any(marker in body for marker in GEO_BLOCK_MARKERS)
+
+
+def is_rate_limited(result: ApiCallResult) -> bool:
+    # 判断一次调用是否被服务端限流：429 是标准限流码，
+    # 部分网关在突发流量下也会用 503 表示过载，这两种情况都应拉长等待再试。
+    return result.http_status in (429, 503)
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    # Retry-After 既可能是秒数，也可能是 HTTP 日期，这里统一换算成等待秒数。
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = None
+    if seconds is not None:
+        return seconds if seconds >= 0 else None
+    try:
+        from email.utils import parsedate_to_datetime
+
+        target = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if target is None:
+        return None
+    now = datetime.now(target.tzinfo) if target.tzinfo else datetime.now()
+    delta = (target - now).total_seconds()
+    return delta if delta > 0 else 0.0
 
 
 def _response_preview(text: str, limit: int = 120) -> str:
@@ -112,6 +143,11 @@ class ApiClient:
             except Exception:
                 parsed_json = None
 
+            # 限流响应通常带 Retry-After，重试模块会据此决定等待多久再发起下一次请求。
+            retry_after_seconds = parse_retry_after(
+                response.headers.get("Retry-After") if response.headers else None
+            )
+
             # 无论响应正文能否解析成 JSON，都要把原始内容完整记录下来。
             self.response_recorder.record(
                 stage=stage,
@@ -127,6 +163,7 @@ class ApiClient:
                 raw_text=raw_text,
                 json_body=parsed_json,
                 error_text="",
+                retry_after_seconds=retry_after_seconds,
             )
         except Exception as exc:
             # 主请求失败时优先尝试系统 curl 回退，尽量覆盖 Python 层偶发失败场景。
@@ -278,6 +315,20 @@ def format_business_error(result: ApiCallResult) -> str:
             "当前运行环境的出口 IP 在境外，被服务端地域限制拦截。"
             "请配置境内代理（runtime.proxy 或环境变量 XIXUNYUN_PROXY，"
             "例如 socks5h://127.0.0.1:1080），或改用境内服务器运行。"
+        )
+    if is_rate_limited(result):
+        # 429/503 属于出口 IP 维度的限流，重试有效但需要足够长的等待，不能按固定 5 秒硬顶。
+        wait_hint = (
+            f"服务端建议等待 {result.retry_after_seconds:.0f} 秒"
+            if result.retry_after_seconds is not None
+            else "未返回 Retry-After，按指数退避处理"
+        )
+        return (
+            f"{result.endpoint_name} 返回 HTTP {result.http_status} 限流"
+            f"（Too Many Requests，{wait_hint}）："
+            "同一出口 IP 在短时间内请求过多被服务端拒绝。"
+            "程序会自动延长等待后重试；若持续出现，可改用独享境内代理"
+            "（runtime.proxy）或避开整点高峰执行。"
         )
     if not isinstance(result.json_body, dict):
         return (

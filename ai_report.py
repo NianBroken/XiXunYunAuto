@@ -341,9 +341,21 @@ def upload_image(token: str, path: Path, timeout: int) -> str:
         "Content-Type": content_type,
         "Authorization": token,
     }
-    status, text = http_request(
-        "POST", UPLOAD_URL_TEMPLATE.format(token=token), headers, body, timeout
-    )
+    # 上传同样必须使用浏览器 TLS 指纹，否则服务端会在握手阶段断开。
+    from curl_cffi import requests as curl_requests
+
+    try:
+        response = curl_requests.post(
+            UPLOAD_URL_TEMPLATE.format(token=token),
+            data=body,
+            headers=headers,
+            timeout=timeout,
+            impersonate="safari_ios",
+        )
+        status, text = response.status_code, response.text
+    except Exception as exc:  # noqa: BLE001
+        print(f"[上传附件] 请求失败: {exc}")
+        return ""
     print(f"[上传附件] {path.name} -> HTTP {status}")
     try:
         payload = json.loads(text)
@@ -367,20 +379,34 @@ def generate_content_ai(
     business_type: str,
     timeout: int,
     reference_text: str = "",
+    identity: str = "",
+    period_label: str = "",
 ) -> str:
     # 调用 OpenAI 兼容的 Chat Completions 接口生成报告内容。
     # 可对接 OpenAI / DeepSeek / OneAPI / 各类中转服务，只需 base_url + api_key + model。
     report_name = REPORT_NAME.get(business_type, "月报")
     if business_type == "month":
-        intro = f"我是{role}。现在要求我回答作为第{month}个月实习{report_name}的回复。"
+        # 月报直接用「2026年11月」这样的报告周期描述，避免依赖「第几个月」这类容易填错的参数。
+        if period_label.strip():
+            intro = f"我是{role}。现在要求我回答作为{period_label.strip()}实习{report_name}的回复。"
+        else:
+            intro = f"我是{role}。现在要求我回答作为第{month}个月实习{report_name}的回复。"
     else:
         intro = f"我是{role}。现在要求我回答作为{PERIOD_TEXT.get(business_type, '本月')}实习{report_name}的回复。"
+    # 身份提示词优先注入，让模型始终按用户设定的身份与主题写作。
+    if identity.strip():
+        intro = f"我的身份设定：{identity.strip()}\n{intro}"
     if theme.strip():
         intro += f"我实习负责的主题是：{theme.strip()}。"
     if reference_text.strip():
         intro += "请参考提供的之前报告内容，保持工作脉络的连续性，但不要与之前完全重复。"
 
     system_prompt = "你是一名实习报告写作助手，只输出要求的 JSON 内容，不输出任何其他文字。"
+    if identity.strip():
+        system_prompt += (
+            "写作时必须严格代入给定的身份设定与报告主题，保持第一人称和岗位视角一致，"
+            "不要写成与身份无关的通用套话。"
+        )
     user_prompt = (
         intro
         + "请以 JSON 数组形式返回替换 content 后的完整结果，不要 markdown 代码块，不要多余文字。"
@@ -451,16 +477,26 @@ def resolve_date_range(
 
 
 def submit_report(token: str, data: dict[str, str], timeout: int) -> tuple[int, str]:
-    # 提交报告：表单编码与参考项目完全一致。
-    body = urllib.parse.urlencode(data).encode("utf-8")
+    # 提交报告：表单编码与客户端一致。
+    # 注意：必须使用 curl_cffi 的浏览器 TLS 指纹，默认 urllib 指纹会被服务端直接断连。
+    from curl_cffi import requests as curl_requests
+
     headers = {
         **WEB_HEADERS,
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "authorization": token,
     }
-    return http_request(
-        "POST", REPORT_URL_TEMPLATE.format(token=token), headers, body, timeout
-    )
+    try:
+        response = curl_requests.post(
+            REPORT_URL_TEMPLATE.format(token=token),
+            data=data,
+            headers=headers,
+            timeout=timeout,
+            impersonate="safari_ios",
+        )
+        return response.status_code, response.text
+    except Exception as exc:  # noqa: BLE001
+        return 0, str(exc)
 
 
 def login_with_config(config, timeout: int) -> str:  # type: ignore[no-untyped-def]
@@ -482,7 +518,11 @@ def login_with_config(config, timeout: int) -> str:  # type: ignore[no-untyped-d
     )
     client = ApiClient(timeout, recorder, config.api.tls_impersonate)
     retry_manager = RetryManager(
-        config.runtime.retry_attempts, config.runtime.retry_interval_seconds, logger
+        config.runtime.retry_attempts,
+        config.runtime.retry_interval_seconds,
+        logger,
+        rate_limit_attempts=config.runtime.rate_limit_attempts,
+        max_interval_seconds=config.runtime.rate_limit_max_interval_seconds,
     )
     snapshot = app.ExecutionSnapshot(environment_label="AI 报告")
     try:
@@ -516,6 +556,120 @@ def login_with_config(config, timeout: int) -> str:  # type: ignore[no-untyped-d
         client.close()
 
 
+def sections_from_ai_content(content: str, setting: list[dict]) -> list[dict]:
+    # AI 返回的正文是 JSON 数组字符串；这里按学校配置（Reports/Setting）的段落顺序重新拼装，
+    # 避免学校调整段落标题后 AI 返回的标题对不上导致提交内容为空。
+    try:
+        parsed = json.loads(content)
+    except (json.JSONDecodeError, TypeError):
+        parsed = None
+    items = (
+        [item for item in parsed if isinstance(item, dict)]
+        if isinstance(parsed, list)
+        else []
+    )
+
+    if not setting:
+        by_title = {str(item.get("title", "")).strip(): item for item in items}
+        sections: list[dict] = []
+        for index, template in enumerate(REPORT_SECTIONS):
+            source = by_title.get(template["title"]) or (
+                items[index] if index < len(items) else {}
+            )
+            sections.append({**template, "content": str(source.get("content", "")).strip()})
+        return sections
+
+    by_title = {str(item.get("title", "")).strip(): item for item in items}
+    sections = []
+    for index, config in enumerate(setting):
+        title = str(config.get("title") or "").strip()
+        source = by_title.get(title)
+        if source is None and index < len(items):
+            source = items[index]
+        sections.append(
+            {
+                "title": title,
+                "content": str((source or {}).get("content", "")).strip(),
+                "require": str(config.get("require", "0")),
+                "sort": str(config.get("sort", index + 1)),
+                "word_count": str(config.get("word_count", "0")),
+            }
+        )
+    return sections
+
+
+def generate_identity_prompt(
+    base_url: str,
+    api_key: str,
+    model: str,
+    role: str,
+    theme: str,
+    timeout: int,
+) -> str:
+    # 调用 AI 生成「自我身份提示词」：只输出一段第一人称身份设定，供用户确认后使用。
+    role_text = role.strip() or DEFAULT_REPORT_ROLE
+    theme_text = theme.strip()
+    system_prompt = (
+        "你是实习报告写作助手。只输出一段自我身份提示词正文，"
+        "不要标题、不要引号、不要 markdown、不要任何解释。"
+    )
+    user_prompt = (
+        f"我的实习岗位角色是：{role_text}。\n"
+        + (f"我的实习主题是：{theme_text}。\n" if theme_text else "")
+        + "请以第一人称「我」写一段 120~200 字的自我身份提示词，包含：\n"
+        "1. 我的岗位身份与实习场景；\n"
+        "2. 我负责的具体工作和关注重点；\n"
+        "3. 对撰写实习报告的要求（保持该身份与主题、写具体工作细节、避免通用套话）。\n"
+        "直接输出提示词正文。"
+    )
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.7,
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    url = base_url.rstrip("/") + "/chat/completions"
+    status, text = http_request("POST", url, headers, body, timeout)
+    if status != 200:
+        raise RuntimeError(f"AI 接口调用失败: HTTP {status} {text[:300]}")
+    parsed = json.loads(text)
+    choices = parsed.get("choices") or []
+    if not choices:
+        raise RuntimeError(f"AI 接口响应缺少 choices: {text[:300]}")
+    content = str((choices[0].get("message") or {}).get("content", "")).strip()
+    if not content:
+        raise RuntimeError(f"AI 接口响应内容为空: {text[:300]}")
+    # 容忍模型加引号或代码块。
+    if content.startswith("```"):
+        content = content.strip("`").strip()
+        if content.lower().startswith("text"):
+            content = content[4:].strip()
+    return content.strip().strip('"').strip("“”").strip()
+
+
+def resolve_effective_theme(config, business_type: str, theme: str, start_date: str) -> str:
+    # 周末日报：开启「周末不上班 + 周末生成日报」时，周末日期改用周末主题。
+    if (
+        business_type == "day"
+        and config.report.skip_weekend
+        and config.report.weekend_report
+        and config.report.weekend_theme.strip()
+    ):
+        try:
+            if datetime.strptime(start_date, "%Y/%m/%d").weekday() >= 5:
+                return config.report.weekend_theme.strip()
+        except ValueError:
+            pass
+    return theme
+
+
 def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
     # 报告生成与提交的完整执行入口：命令行与调度器共用同一份实现。
     import main as app
@@ -529,7 +683,9 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         return 1
 
     role = options.role.strip() or config.report.role
-    # 主题优先级：任务/命令行单独指定的 theme > 配置中对应报告类型的主题 > 通用兜底主题。
+    # 身份提示词：由「岗位角色」在 Web 端自动生成、用户可修改，这里直接注入 AI 提示词。
+    identity = config.report.identity.strip()
+    # 主题优先级：任务/命令行单独指定的 theme > 配置中对应报告类型的主题 > 报告总主题。
     theme_by_type = {
         "day": config.report.theme_day,
         "week": config.report.theme_week,
@@ -556,6 +712,20 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
     start_date, end_date = resolve_date_range(
         options.business_type, options.start_date, options.end_date
     )
+
+    # 周末日报：开启「周末不上班 + 周末生成日报」时，周末日期改用周末主题。
+    theme = resolve_effective_theme(
+        config, options.business_type, theme, start_date
+    )
+
+    # 月报用实际报告周期描述（如 2026年11月），不再依赖「第几个月」。
+    period_label = ""
+    if options.business_type == "month":
+        try:
+            period_day = datetime.strptime(start_date, "%Y/%m/%d").date()
+            period_label = f"{period_day.year}年{period_day.month}月"
+        except ValueError:
+            period_label = ""
 
     # 2) 按需收集历史报告作为生成参考（默认关闭，任务里可单独开启）。
     reference_text = ""
@@ -597,6 +767,8 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
                 options.business_type,
                 options.timeout,
                 reference_text,
+                identity,
+                period_label,
             )
         except Exception as exc:  # noqa: BLE001
             print(f"[报告内容] AI 生成失败: {exc}")
@@ -633,36 +805,62 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         attachment_uris.append(uri)
         print(f"[上传附件] uri = {uri}")
 
-    # 6) 提交报告。
-    submit_data = {
-        "business_type": options.business_type,
-        "start_date": start_date,
-        "end_date": end_date,
-        "content": content,
-        "attachment": ",".join(attachment_uris),
-    }
-    print("—" * 60)
-    print(
-        f"报告类型: {options.business_type} | 起止日期: {start_date} ~ {end_date}"
-        f" | 岗位: {role} | 主题: {theme or '未指定'}"
-    )
-    print(f"附件数量: {len(attachment_uris)}")
-    print(f"正文预览: {content[:200]}{'……' if len(content) > 200 else ''}")
+    # 6) 提交报告（走报告接口封装：优先 Reports/Setting 的段落定义，并做提交后校验）。
+    from report_api import ReportApi, build_sections, build_submit_payload
 
-    if options.dry_run:
-        print("[提交] dry-run 已启用，打印提交载荷后结束（未真正提交）")
-        print(json.dumps(submit_data, ensure_ascii=False)[:2000])
-        return 0
-
-    status, text = submit_report(token, submit_data, options.timeout)
-    print(f"[提交] HTTP {status}")
-    print(f"[提交] 响应: {text[:500]}")
     try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        payload = {}
-    if payload.get("code") == 20000:
+        start_day = datetime.strptime(start_date, "%Y/%m/%d").date()
+        end_day = datetime.strptime(end_date, "%Y/%m/%d").date()
+    except ValueError:
+        print(f"[提交] 日期格式不正确: {start_date} ~ {end_date}")
+        return 1
+
+    api = ReportApi(config, token=token)
+    try:
+        try:
+            setting = api.setting(options.business_type)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[报告配置] 读取失败，使用内置段落结构: {exc}")
+            setting = []
+
+        sections = sections_from_ai_content(content, setting)
+        submit_data = build_submit_payload(
+            options.business_type,
+            start_day,
+            end_day,
+            sections,
+            attachment=",".join(attachment_uris),
+            address=config.account.address,
+        )
+        print("—" * 60)
+        print(
+            f"报告类型: {options.business_type} | 起止日期: {start_date} ~ {end_date}"
+            f" | 岗位: {role} | 主题: {theme or '未指定'}"
+            f" | 身份提示词: {'已启用' if identity else '未设置'}"
+        )
+        print(f"段落数量: {len(sections)} | 附件数量: {len(attachment_uris)}")
+        print(f"正文预览: {sections[0]['content'][:200] if sections else content[:200]}")
+
+        if options.dry_run:
+            print("[提交] dry-run 已启用，打印提交载荷后结束（未真正提交）")
+            print(json.dumps(submit_data, ensure_ascii=False)[:2000])
+            return 0
+
+        result = api.submit(submit_data)
+        print(f"[提交] HTTP {result.http_status} code={result.code}")
+        print(f"[提交] 响应: {(result.raw_text or '')[:500]}")
+        if result.code != 20000:
+            print("[提交] 报告提交失败，请根据响应信息检查参数或稍后重试")
+            return 1
+
         print("[提交] 报告提交成功")
+        # 提交后回查列表，确认报告确实落库（服务端成功时 data 为空，无法直接拿到 id）。
+        try:
+            items, _ = api.search_page(options.business_type, page_no=1)
+            print(f"[提交] 报告列表已刷新，当前该类型共 {len(items)} 条（首页）")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[提交] 列表回查失败（不影响提交结果）: {exc}")
+
         # 成功提交后写入本地历史记录，供后续"参考之前报告"使用。
         save_report_history_entry(
             config_path,
@@ -679,8 +877,8 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         )
         print("[历史记录] 已保存本次报告内容")
         return 0
-    print("[提交] 报告提交失败，请根据响应信息检查参数或稍后重试")
-    return 1
+    finally:
+        api.close()
 
 
 def main() -> int:

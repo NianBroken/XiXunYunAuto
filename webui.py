@@ -54,6 +54,226 @@ _SCHOOL_LIST_CACHE: dict = {"data": None}
 _MARK_LIST_CACHE: dict = {"data": None}
 
 
+# ---------------------------------------------------------------------------
+# 报告补写任务（后台线程执行，前端轮询 /api/backfill/status 获取进度）
+# ---------------------------------------------------------------------------
+BACKFILL_LOCK = threading.Lock()
+BACKFILL_JOB: dict = {
+    "phase": "idle",          # idle / scanning / previewing / submitting / done / error
+    "message": "尚未扫描",
+    "done": 0,
+    "total": 0,
+    "started_at": "",
+    "finished_at": "",
+    "scan": None,             # 最近一次扫描结果
+    "summary": None,          # 最近一次补写结果
+    "drafts": None,           # 预览草稿（等待用户确认）
+    "error": "",
+    "stop": None,             # threading.Event，仅内部使用
+}
+
+
+def _now_text() -> str:
+    from datetime import datetime
+
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def backfill_status() -> dict:
+    # 返回可 JSON 序列化的任务状态（草稿体积较大，单独走 /api/backfill/drafts）。
+    with BACKFILL_LOCK:
+        return {
+            "phase": BACKFILL_JOB["phase"],
+            "message": BACKFILL_JOB["message"],
+            "done": BACKFILL_JOB["done"],
+            "total": BACKFILL_JOB["total"],
+            "started_at": BACKFILL_JOB["started_at"],
+            "finished_at": BACKFILL_JOB["finished_at"],
+            "scan": BACKFILL_JOB["scan"],
+            "summary": BACKFILL_JOB["summary"],
+            "draft_count": len(BACKFILL_JOB["drafts"] or []),
+            "error": BACKFILL_JOB["error"],
+        }
+
+
+def backfill_drafts() -> list:
+    with BACKFILL_LOCK:
+        return list(BACKFILL_JOB["drafts"] or [])
+
+
+def _backfill_progress(message: str, done: int, total: int) -> None:
+    with BACKFILL_LOCK:
+        BACKFILL_JOB["message"] = message
+        BACKFILL_JOB["done"] = int(done or 0)
+        BACKFILL_JOB["total"] = int(total or 0)
+
+
+def _backfill_worker(config_path: str, mode: str, payload: dict) -> None:
+    # 后台执行扫描、生成预览或提交；任何异常都落到 error 状态，前端可看到原因。
+    try:
+        from config.loader import load_config
+        import report_backfill
+
+        config = load_config(config_path, False)
+        if mode == "scan":
+            result = report_backfill.scan_missing(
+                config, progress=_backfill_progress
+            )
+            with BACKFILL_LOCK:
+                BACKFILL_JOB["scan"] = result
+                BACKFILL_JOB["phase"] = "done"
+                BACKFILL_JOB["message"] = "扫描完成"
+            return
+
+        if mode == "preview":
+            tasks = _normalize_backfill_tasks(payload.get("items") or [])
+            if not tasks:
+                raise ValueError("没有选择要补写的日期")
+            drafts = report_backfill.build_drafts(
+                config, tasks, progress=_backfill_progress
+            )
+            with BACKFILL_LOCK:
+                BACKFILL_JOB["drafts"] = drafts
+                BACKFILL_JOB["phase"] = "done"
+                BACKFILL_JOB["message"] = (
+                    f"已生成 {len(drafts)} 篇报告，请核对内容后确认提交"
+                )
+            return
+
+        if mode == "submit":
+            drafts = payload.get("drafts") or []
+            if not drafts:
+                raise ValueError("没有待提交的报告草稿")
+            with BACKFILL_LOCK:
+                stop_event = BACKFILL_JOB.get("stop")
+            summary = report_backfill.submit_drafts(
+                config,
+                drafts,
+                progress=_backfill_progress,
+                stop_event=stop_event,
+            )
+            _finish_backfill_run(config, summary)
+            return
+
+        # 兼容旧接口：扫描后直接提交（Web 界面已改为「预览 -> 确认」两步）。
+        types = payload.get("types") or ["day", "week", "month"]
+        if isinstance(types, str):
+            types = [part.strip() for part in types.split(",") if part.strip()]
+        limit = int(payload.get("limit") or 0)
+        dry_run = bool(payload.get("dry_run"))
+        with BACKFILL_LOCK:
+            stop_event = BACKFILL_JOB.get("stop")
+        summary = report_backfill.run_backfill(
+            config,
+            types,
+            progress=_backfill_progress,
+            stop_event=stop_event,
+            dry_run=dry_run,
+            limit=limit,
+        )
+        _finish_backfill_run(config, summary)
+    except Exception as exc:  # noqa: BLE001
+        with BACKFILL_LOCK:
+            BACKFILL_JOB["phase"] = "error"
+            BACKFILL_JOB["error"] = str(exc)
+            BACKFILL_JOB["message"] = f"执行失败: {exc}"
+    finally:
+        with BACKFILL_LOCK:
+            BACKFILL_JOB["finished_at"] = _now_text()
+            BACKFILL_JOB["stop"] = None
+
+
+def _normalize_backfill_tasks(items: list) -> list[dict[str, str]]:
+    # 校验前端传来的待补写条目，只接受 day/week/month + 合法日期。
+    from datetime import date as _date
+
+    tasks: list[dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        business_type = str(item.get("type") or "").strip()
+        if business_type not in {"day", "week", "month"}:
+            continue
+        try:
+            start = _date.fromisoformat(str(item.get("start") or ""))
+            end = _date.fromisoformat(str(item.get("end") or ""))
+        except ValueError:
+            continue
+        if end < start:
+            continue
+        tasks.append(
+            {
+                "type": business_type,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "label": str(item.get("label") or start.isoformat()),
+            }
+        )
+    return tasks
+
+
+def _finish_backfill_run(config, summary: dict) -> None:
+    # 提交结束后写回结果，并重新扫描刷新缺失计数。
+    done_message = (
+        f"补写结束：成功 {summary.get('success', 0)}，"
+        f"失败 {summary.get('failed', 0)}，"
+        f"跳过 {summary.get('skipped', 0)}"
+    )
+    with BACKFILL_LOCK:
+        BACKFILL_JOB["summary"] = summary
+        BACKFILL_JOB["phase"] = "done"
+        BACKFILL_JOB["message"] = done_message
+        BACKFILL_JOB["drafts"] = None
+    try:
+        import time as _time
+
+        import report_backfill
+
+        # 给服务端一点时间让新报告进入列表，再刷新缺失计数。
+        _time.sleep(2)
+        scan = report_backfill.scan_missing(config)
+        with BACKFILL_LOCK:
+            BACKFILL_JOB["scan"] = scan
+            BACKFILL_JOB["message"] = done_message
+            BACKFILL_JOB["done"] = 0
+            BACKFILL_JOB["total"] = 0
+    except Exception:  # noqa: BLE001
+        with BACKFILL_LOCK:
+            BACKFILL_JOB["message"] = done_message + "（缺失计数刷新失败，请手动重新扫描）"
+
+
+def start_backfill_job(config_path: str, mode: str, payload: dict) -> tuple[bool, str]:
+    busy = ("scanning", "previewing", "submitting", "running")
+    with BACKFILL_LOCK:
+        if BACKFILL_JOB["phase"] in busy:
+            return False, "已有报告补写任务正在执行，请等待完成"
+        phase, message = {
+            "scan": ("scanning", "正在扫描缺失报告……"),
+            "preview": ("previewing", "正在生成报告内容……"),
+            "submit": ("submitting", "正在提交报告……"),
+        }.get(mode, ("running", "正在补写报告……"))
+        BACKFILL_JOB.update(
+            {
+                "phase": phase,
+                "message": message,
+                "done": 0,
+                "total": 0,
+                "started_at": _now_text(),
+                "finished_at": "",
+                "error": "",
+                "summary": None,
+                "drafts": None,
+                "stop": threading.Event(),
+            }
+        )
+    threading.Thread(
+        target=_backfill_worker,
+        args=(config_path, mode, payload),
+        daemon=True,
+    ).start()
+    return True, "已开始"
+
+
 def fetch_school_list(refresh: bool = False) -> list[dict]:
     # 拉取习讯云学校列表并展开为扁平结构：[{"id","name","province"}]。
     if _SCHOOL_LIST_CACHE["data"] and not refresh:
@@ -231,11 +451,17 @@ def read_editable_config(config_path: str) -> dict:
                 "api_key",
                 "model",
                 "role",
+                "identity",
                 "theme",
                 "theme_day",
                 "theme_week",
                 "theme_month",
             )
+        }
+        | {
+            "skip_weekend": _spec_bool(_spec_value(report.get("skip_weekend"))),
+            "weekend_report": _spec_bool(_spec_value(report.get("weekend_report"))),
+            "weekend_theme": _spec_value(report.get("weekend_theme")),
         },
         "schedule": {
             "enabled": _spec_bool(schedule.get("enabled"), True),
@@ -325,6 +551,7 @@ def save_editable_config(config_path: str, payload: dict) -> None:
             "api_key",
             "model",
             "role",
+            "identity",
             "theme",
             "theme_day",
             "theme_week",
@@ -332,6 +559,11 @@ def save_editable_config(config_path: str, payload: dict) -> None:
         ):
             if key in report_payload:
                 _set_spec_value(report, key, str(report_payload.get(key, "")).strip())
+        for key in ("skip_weekend", "weekend_report"):
+            if key in report_payload:
+                report[key] = bool(report_payload[key])
+        if "weekend_theme" in report_payload:
+            report["weekend_theme"] = str(report_payload.get("weekend_theme", "")).strip()
 
     schedule_payload = payload.get("schedule", {})
     if schedule_payload:
@@ -507,6 +739,12 @@ class WebUiHandler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 self._send_json({"ok": False, "error": str(exc)}, status=500)
             return
+        if path == "/api/backfill/status":
+            self._send_json({"ok": True, "job": backfill_status()})
+            return
+        if path == "/api/backfill/drafts":
+            self._send_json({"ok": True, "drafts": backfill_drafts()})
+            return
         if path == "/api/schools":
             try:
                 refresh = "refresh=1" in self.path
@@ -561,6 +799,9 @@ class WebUiHandler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 self._send_json({"ok": False, "error": f"保存失败: {exc}"}, status=400)
             return
+        if path == "/api/report/identity":
+            self._handle_identity_generate(payload)
+            return
         if path == "/api/test-push":
             with OPERATION_LOCK:
                 buffer = io.StringIO()
@@ -585,7 +826,66 @@ class WebUiHandler(BaseHTTPRequestHandler):
                 except Exception as exc:  # noqa: BLE001
                     self._send_json({"ok": False, "error": str(exc)}, status=500)
             return
+        if path == "/api/backfill/scan":
+            ok, message = start_backfill_job(self._config_path(), "scan", {})
+            self._send_json({"ok": ok, "message": message, "job": backfill_status()})
+            return
+        if path == "/api/backfill/preview":
+            ok, message = start_backfill_job(self._config_path(), "preview", payload)
+            self._send_json({"ok": ok, "message": message, "job": backfill_status()})
+            return
+        if path == "/api/backfill/submit":
+            ok, message = start_backfill_job(self._config_path(), "submit", payload)
+            self._send_json({"ok": ok, "message": message, "job": backfill_status()})
+            return
+        if path == "/api/backfill/run":
+            ok, message = start_backfill_job(self._config_path(), "run", payload)
+            self._send_json({"ok": ok, "message": message, "job": backfill_status()})
+            return
+        if path == "/api/backfill/stop":
+            with BACKFILL_LOCK:
+                event = BACKFILL_JOB.get("stop")
+                if event is not None:
+                    event.set()
+                    self._send_json({"ok": True, "message": "已请求停止，当前这篇完成后停止"})
+                else:
+                    self._send_json({"ok": False, "message": "当前没有正在执行的补写任务"})
+            return
         self._send_json({"ok": False, "error": "未知路径"}, status=404)
+
+    def _handle_identity_generate(self, payload: dict) -> None:
+        # 调用 AI 生成「自我身份提示词」，前端拿到结果后放进预览弹窗让用户确认。
+        try:
+            import ai_report
+            from config.loader import load_config
+
+            config = load_config(self._config_path(), False)
+            role = str(payload.get("role") or "").strip() or config.report.role
+            theme = str(payload.get("theme") or "").strip() or config.report.theme
+            api_key = (
+                config.report.api_key.strip()
+                or os.getenv("OPENAI_API_KEY", "").strip()
+            )
+            if not api_key:
+                self._send_json(
+                    {
+                        "ok": False,
+                        "error": "未配置 AI 接口 Key：请先填写「AI 接口 Key」并保存，再点「按角色重新生成」",
+                    },
+                    status=400,
+                )
+                return
+            identity = ai_report.generate_identity_prompt(
+                config.report.base_url,
+                api_key,
+                config.report.model,
+                role,
+                theme,
+                config.runtime.request_timeout_seconds,
+            )
+            self._send_json({"ok": True, "identity": identity})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json({"ok": False, "error": f"AI 生成失败: {exc}"}, status=500)
 
     def _handle_login(self) -> None:
         auth = self._auth()

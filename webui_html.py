@@ -311,6 +311,10 @@ INDEX_HTML = r"""<!doctype html>
       任务时间表
       <span class="count" id="navTaskCount">0</span>
     </button>
+    <button class="nav-item" id="nav-backfill" data-label="报告补写" onclick="switchPanel('backfill')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      报告补写
+    </button>
     <button class="nav-item" id="nav-actions" data-label="快捷操作" onclick="switchPanel('actions')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
       快捷操作
@@ -370,7 +374,19 @@ INDEX_HTML = r"""<!doctype html>
       <label class="field"><span class="t">AI 接口地址 <em>OpenAI 兼容</em></span><input type="text" id="rep_base_url" placeholder="https://api.openai.com/v1"></label>
       <label class="field"><span class="t">AI 接口 Key</span><input type="password" id="rep_api_key" placeholder="sk-..."></label>
       <label class="field"><span class="t">模型名称</span><input type="text" id="rep_model" placeholder="gpt-4o-mini / deepseek-chat …"></label>
-      <label class="field"><span class="t">默认岗位角色</span><input type="text" id="rep_role"></label>
+      <label class="field" style="grid-column:1/-1"><span class="t">报告总主题 <em>所有报告共用的主题；日报/周报/月报单独主题优先</em></span><input type="text" id="rep_theme" placeholder="如：物流系统后端开发 / 电商运营数据整理" oninput="syncIdentityFromRole(false)"></label>
+      <label class="field"><span class="t">岗位角色 <em>输入身份后自动生成下面的身份提示词</em></span><input type="text" id="rep_role" placeholder="如：Java 后端开发实习生" oninput="syncIdentityFromRole(false)"></label>
+      <div class="field" style="grid-column:1/-1">
+        <span class="t">自我身份提示词 <em>会随每次生成注入 AI；可自由修改，修改后不再自动覆盖</em></span>
+        <textarea id="rep_identity" rows="6" placeholder="填写你的实习身份、岗位职责与关注重点，AI 会据此保持第一人称身份认知" style="width:100%;min-height:130px;resize:vertical;padding:9px 11px;border:1px solid var(--border);border-radius:var(--radius-sm);font:inherit;line-height:1.7"></textarea>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button type="button" class="btn ghost" onclick="openIdentityPreview()">按角色重新生成</button>
+          <span class="hint" style="margin:0">身份提示词越具体，报告越不容易写成通用套话。</span>
+        </div>
+      </div>
+      <div class="field-inline"><span>周末不上班</span><label class="switch"><input type="checkbox" id="rep_skip_weekend" onchange="syncWeekendOptions()"><i></i></label></div>
+      <div class="field-inline" id="wrap_weekend_report" style="display:none"><span>周末生成日报</span><label class="switch"><input type="checkbox" id="rep_weekend_report" onchange="syncWeekendOptions()"><i></i></label></div>
+      <label class="field" id="wrap_weekend_theme" style="grid-column:1/-1;display:none"><span class="t">周末主题 <em>周末日报使用</em></span><input type="text" id="rep_weekend_theme" placeholder="在家反思和学习，提升自己"></label>
       <label class="field"><span class="t">日报主题</span><input type="text" id="rep_theme_day" placeholder="日报单独设置的主题"></label>
       <label class="field"><span class="t">周报主题</span><input type="text" id="rep_theme_week" placeholder="周报单独设置的主题"></label>
       <label class="field"><span class="t">月报主题</span><input type="text" id="rep_theme_month" placeholder="月报单独设置的主题"></label>
@@ -415,6 +431,31 @@ INDEX_HTML = r"""<!doctype html>
     </div>
   </section>
 
+  <section class="card page" id="panel-backfill" style="display:none">
+    <div class="card-head">
+      <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+      <div>
+        <h2>报告补写</h2>
+        <p class="desc">按「有上班签到、但没有对应报告」的规则，列出缺失的日报 / 周报 / 月报。勾选要补写的日期 → 生成预览 → 核对内容后确认提交。周报、月报只统计已经结束的周期。</p>
+      </div>
+    </div>
+    <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button class="btn ghost" id="bfScanBtn" onclick="startBackfillScan()">扫描缺失报告</button>
+      <button class="btn ghost" onclick="bfSelectAll(true)">全选</button>
+      <button class="btn ghost" onclick="bfSelectAll(false)">清空</button>
+      <button class="btn" id="bfPreviewBtn" onclick="startBackfillPreview()" disabled>生成预览（0 篇）</button>
+      <button class="btn ghost" id="bfReopenBtn" style="display:none" onclick="bfLoadDraftsAndShow()">查看待确认预览</button>
+      <button class="btn ghost" onclick="stopBackfill()">停止</button>
+    </div>
+    <div class="hint" id="bfProgress" style="margin:10px 0">尚未扫描：点击「扫描缺失报告」开始。</div>
+    <div id="bfStats" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px"></div>
+    <div id="bfLists" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px"></div>
+    <div class="console" style="margin-top:12px">
+      <div class="bar">执行日志</div>
+      <pre id="bfLog">（暂无日志）</pre>
+    </div>
+  </section>
+
   <section class="card page" id="panel-advanced" style="display:none">
     <div class="card-head">
       <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></span>
@@ -451,6 +492,34 @@ INDEX_HTML = r"""<!doctype html>
   </div>
 </div>
 
+<div class="modal-mask" id="bfModal">
+  <div class="modal" style="width:880px">
+    <div class="modal-head">报告预览与确认<button type="button" class="icon-btn" onclick="closeBfModal()">✕</button></div>
+    <div class="modal-body">
+      <div class="hint" style="margin:0">以下内容将按日期提交到习讯云。可以直接修改正文，确认无误后点击「确认提交」。</div>
+      <div id="bfDraftList" style="overflow:auto;max-height:58vh;display:flex;flex-direction:column;gap:12px"></div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;padding:12px 18px;border-top:1px solid var(--border-2)">
+      <button class="btn ghost" onclick="closeBfModal()">取消</button>
+      <button class="btn" id="bfConfirmBtn" onclick="confirmBackfillDrafts()">确认提交</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="identityModal">
+  <div class="modal" style="width:720px">
+    <div class="modal-head">自我身份提示词预览<button type="button" class="icon-btn" onclick="closeIdentityPreview()">✕</button></div>
+    <div class="modal-body">
+      <div class="hint" style="margin:0">点击「按角色重新生成」会调用已配置的 AI 接口，根据「岗位角色 + 报告总主题」生成身份提示词；可在这里修改后再应用，应用后随每次报告生成注入 AI。</div>
+      <textarea id="identityPreviewText" rows="9" style="width:100%;min-height:200px;resize:vertical;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);font:inherit;line-height:1.75"></textarea>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;padding:12px 18px;border-top:1px solid var(--border-2)">
+      <button class="btn ghost" onclick="closeIdentityPreview()">取消</button>
+      <button class="btn" id="identityApplyBtn" onclick="applyIdentityPreview()">使用这份提示词</button>
+    </div>
+  </div>
+</div>
+
 <template id="taskTpl">
   <div class="task">
     <div class="task-head">
@@ -467,11 +536,11 @@ INDEX_HTML = r"""<!doctype html>
         <option value="sign">签到</option>
         <option value="report">报告</option>
       </select></label>
-      <label class="field"><span class="t">每月执行日 <em>0=不限，-1=月末</em></span><input type="number" class="t-month-day" min="-1" max="31" value="0"></label>
+      <label class="field t-month-day-field"><span class="t t-month-day-label">每月执行日 <em>0=不限，-1=月末</em></span><input type="number" class="t-month-day" min="-1" max="31" value="0"></label>
     </div>
 
-    <div class="days">
-      <span class="label">执行日（不勾选 = 每天）：</span>
+    <div class="days t-weekday-field">
+      <span class="label t-weekday-label">执行日（不勾选 = 每天）：</span>
       <label class="day-pill"><input type="checkbox" class="t-day" value="1"><span>周一</span></label>
       <label class="day-pill"><input type="checkbox" class="t-day" value="2"><span>周二</span></label>
       <label class="day-pill"><input type="checkbox" class="t-day" value="3"><span>周三</span></label>
@@ -481,7 +550,7 @@ INDEX_HTML = r"""<!doctype html>
       <label class="day-pill"><input type="checkbox" class="t-day" value="7"><span>周日</span></label>
     </div>
 
-    <div class="field-inline" style="margin-top:12px">
+    <div class="field-inline t-skip-holidays-wrap" style="margin-top:12px">
       <span>周末及节假日不打卡 <em>按国务院放假安排，调休上班日照常打卡</em></span>
       <label class="switch" title="开启后周末与法定节假日不执行"><input type="checkbox" class="t-skip-holidays" checked><i></i></label>
     </div>
@@ -503,7 +572,6 @@ INDEX_HTML = r"""<!doctype html>
         </select></label>
         <label class="field"><span class="t">AI 主题</span><input type="text" class="t-theme" placeholder="例如：物流管理系统后端开发"></label>
         <label class="field"><span class="t">岗位角色</span><input type="text" class="t-role" placeholder="留空用全局默认"></label>
-        <label class="field"><span class="t">第几个月</span><input type="number" class="t-month" min="1" value="1"></label>
         <label class="field"><span class="t">图片附件路径 <em>可留空</em></span><input type="text" class="t-image"></label>
         <label class="field"><span class="t">内容文件 <em>可留空，填写后跳过 AI</em></span><input type="text" class="t-content-file"></label>
         <div class="field-inline"><span>只生成不提交</span><label class="switch"><input type="checkbox" class="t-dryrun"><i></i></label></div>
@@ -539,7 +607,7 @@ function toast(text, ok = true){
 
 function setOut(text){ $('opOut').textContent = text || '（无输出）'; }
 
-const PANELS = ['account', 'notify', 'schedule', 'actions', 'advanced'];
+const PANELS = ['account', 'notify', 'schedule', 'backfill', 'actions', 'advanced'];
 function switchPanel(name){
   PANELS.forEach(p => {
     const panel = document.getElementById('panel-' + p);
@@ -550,6 +618,7 @@ function switchPanel(name){
   });
   const nav = document.getElementById('nav-' + name);
   if (nav) $('pageCrumb').textContent = nav.dataset.label || '';
+  if (name === 'backfill' && typeof bfPoll === 'function') bfPoll();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -702,6 +771,100 @@ async function loadSignTypes(){
 }
 
 /* ==================== 表单 ==================== */
+/* ---------- 自我身份提示词：按岗位角色自动生成，用户可改 ---------- */
+let IDENTITY_AUTO_VALUE = '';
+
+function buildIdentityPrompt(role, theme){
+  const roleText = (role || '').trim();
+  if (!roleText) return '';
+  const themeText = (theme || '').trim();
+  let text = '我是一名' + roleText + '，目前正在企业进行实习。';
+  text += '我熟悉本岗位的日常工作流程与基本规范，能够独立完成带教老师安排的基础任务，'
+        + '并在沟通协作、时间管理和细节把控上持续改进。';
+  if (themeText) text += '我的实习主题是：' + themeText + '。';
+  text += '撰写实习报告时，请始终以该岗位实习生的第一人称视角，围绕我的实际工作内容、'
+        + '收获与问题展开，避免通用套话，不要脱离我的身份和主题。';
+  return text;
+}
+
+function syncIdentityFromRole(force){
+  const roleEl = $('rep_role');
+  const identityEl = $('rep_identity');
+  if (!roleEl || !identityEl) return;
+  if (!roleEl.value.trim()) return;
+  const current = identityEl.value.trim();
+  const generated = buildIdentityPrompt(roleEl.value, $('rep_theme').value);
+  // 用户手动改过身份提示词时，输入角色不再自动覆盖，除非点「按角色重新生成」。
+  if (!force && current && current !== IDENTITY_AUTO_VALUE.trim()) return;
+  identityEl.value = generated;
+  IDENTITY_AUTO_VALUE = generated;
+}
+
+async function openIdentityPreview(){
+  const roleEl = $('rep_role');
+  if (!roleEl || !roleEl.value.trim()) {
+    toast('请先填写岗位角色', false);
+    if (roleEl) roleEl.focus();
+    return;
+  }
+  const modal = $('identityModal');
+  const preview = $('identityPreviewText');
+  const applyBtn = $('identityApplyBtn');
+  const theme = $('rep_theme').value;
+  modal.classList.add('show');
+  preview.disabled = true;
+  if (applyBtn) applyBtn.disabled = true;
+  preview.value = '正在调用 AI 生成身份提示词，请稍候……';
+  try {
+    const res = await fetch('/api/report/identity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: roleEl.value, theme: theme })
+    });
+    const data = await res.json();
+    if (data.ok && data.identity) {
+      preview.value = data.identity;
+    } else {
+      // AI 不可用时退回本地模板，仍然让用户可以修改后使用。
+      preview.value = buildIdentityPrompt(roleEl.value, theme);
+      toast(data.error || 'AI 生成失败，已填入本地模板', false);
+    }
+  } catch (err) {
+    preview.value = buildIdentityPrompt(roleEl.value, theme);
+    toast('AI 生成失败: ' + err, false);
+  } finally {
+    preview.disabled = false;
+    if (applyBtn) applyBtn.disabled = false;
+    preview.focus();
+  }
+}
+
+function closeIdentityPreview(){
+  $('identityModal').classList.remove('show');
+}
+
+function applyIdentityPreview(){
+  const text = $('identityPreviewText').value.trim();
+  if (!text) { toast('身份提示词不能为空', false); return; }
+  $('rep_identity').value = text;
+  // 记录本次自动生成的基准值：内容与基准一致时，改角色仍会自动跟随。
+  IDENTITY_AUTO_VALUE = buildIdentityPrompt($('rep_role').value, $('rep_theme').value);
+  closeIdentityPreview();
+  toast('已应用身份提示词，记得点「保存配置」');
+}
+
+function syncWeekendOptions(){
+  const skipEl = $('rep_skip_weekend');
+  const reportWrap = $('wrap_weekend_report');
+  const themeWrap = $('wrap_weekend_theme');
+  if (!skipEl) return;
+  const skipWeekend = skipEl.checked;
+  if (reportWrap) reportWrap.style.display = skipWeekend ? '' : 'none';
+  const weekendReport = skipWeekend && $('rep_weekend_report').checked;
+  if (themeWrap) themeWrap.style.display = weekendReport ? '' : 'none';
+  if (!skipWeekend) $('rep_weekend_report').checked = false;
+}
+
 function applyConfigToForm(cfg){
   $('configPath').textContent = '配置文件: ' + cfg.path;
   const map = {
@@ -713,8 +876,10 @@ function applyConfigToForm(cfg){
     ntf_group: cfg.notification.group,
     rep_api_key: cfg.report.api_key, rep_model: cfg.report.model,
     rep_base_url: cfg.report.base_url,
-    rep_role: cfg.report.role, rep_theme_day: cfg.report.theme_day,
+    rep_role: cfg.report.role, rep_identity: cfg.report.identity,
+    rep_theme: cfg.report.theme, rep_theme_day: cfg.report.theme_day,
     rep_theme_week: cfg.report.theme_week, rep_theme_month: cfg.report.theme_month,
+    rep_weekend_theme: cfg.report.weekend_theme,
     api_app_version: cfg.api.app_version, api_platform: cfg.api.platform,
     api_system_version: cfg.api.system_version, api_device_model: cfg.api.device_model,
     api_uuid: cfg.api.uuid, api_registration_id: cfg.api.registration_id,
@@ -724,8 +889,16 @@ function applyConfigToForm(cfg){
   for (const [id, value] of Object.entries(map)) {
     if ($(id)) $(id).value = value ?? '';
   }
+  // 身份提示词：记住"自动生成"的基准值；若配置里为空则按角色补一份，用户保存前还能改。
+  IDENTITY_AUTO_VALUE = buildIdentityPrompt(cfg.report.role, cfg.report.theme);
+  if (!$('rep_identity').value.trim() && $('rep_role').value.trim()) {
+    $('rep_identity').value = IDENTITY_AUTO_VALUE;
+  }
   $('ntf_enabled').checked = !!cfg.notification.enabled;
   $('ntf_force_push').checked = !!cfg.notification.force_push;
+  $('rep_skip_weekend').checked = !!cfg.report.skip_weekend;
+  $('rep_weekend_report').checked = !!cfg.report.weekend_report;
+  syncWeekendOptions();
   $('acc_coord_jitter').checked = !!cfg.account.coordinate_jitter;
   $('sch_enabled').checked = !!cfg.schedule.enabled;
   $('sch_catchup').value = cfg.schedule.catch_up_minutes ?? 30;
@@ -772,7 +945,6 @@ function buildTaskCard(task){
   q('.t-business').value = task.business_type || 'day';
   q('.t-theme').value = task.theme || '';
   q('.t-role').value = task.role || '';
-  q('.t-month').value = task.month || 1;
   q('.t-image').value = task.image || '';
   q('.t-content-file').value = task.content_file || '';
   q('.t-dryrun').checked = !!task.dry_run;
@@ -782,13 +954,44 @@ function buildTaskCard(task){
   node.querySelectorAll('.t-day').forEach(cb => { cb.checked = days.has(cb.value); });
 
   const toggle = () => {
-    const isSign = q('.t-action').value === 'sign';
+    const action = q('.t-action').value;
+    const isSign = action === 'sign';
+    const business = q('.t-business').value;
+    const isMonthly = !isSign && business === 'month';
     q('.t-sign-fields').style.display = isSign ? '' : 'none';
     q('.t-report-fields').style.display = isSign ? 'none' : '';
+    // 报告任务不使用「周末及节假日不打卡」：报告按周/按月选择执行日。
+    q('.t-skip-holidays-wrap').style.display = isSign ? '' : 'none';
+    // 日报/周报按星期选择；月报按每月几号。
+    q('.t-weekday-field').style.display = isMonthly ? 'none' : '';
+    q('.t-month-day-field').style.display = isSign || isMonthly ? '' : 'none';
+    const weekdayLabel = q('.t-weekday-label');
+    if (isSign) {
+      weekdayLabel.textContent = '执行日（不勾选 = 每天）：';
+    } else if (business === 'week') {
+      weekdayLabel.textContent = '每周哪一天生成（不勾选默认周五）：';
+    } else {
+      weekdayLabel.textContent = '每周哪几天生成（不勾选 = 每天）：';
+    }
+    const monthDayLabel = q('.t-month-day-label');
+    if (monthDayLabel) {
+      monthDayLabel.textContent = isMonthly ? '每月几号执行（-1=月末）' : '每月执行日（0=不限，-1=月末）';
+    }
+    if (!isSign && business === 'week' && !node.querySelector('.t-day:checked')) {
+      const friday = node.querySelector('.t-day[value="5"]');
+      if (friday) friday.checked = true;
+    }
+    if (isMonthly) {
+      node.querySelectorAll('.t-day').forEach(cb => { cb.checked = false; });
+    }
+    if (!isSign) {
+      q('.t-skip-holidays').checked = false;
+    }
     badge.textContent = isSign ? '签到' : '报告';
     badge.className = 'task-badge ' + (isSign ? 'badge-sign' : 'badge-report');
   };
   q('.t-action').addEventListener('change', toggle);
+  q('.t-business').addEventListener('change', toggle);
   toggle();
   return node;
 }
@@ -797,7 +1000,7 @@ function addTask(){
   const container = $('tasks');
   const empty = container.querySelector('.empty');
   if (empty) empty.remove();
-  container.appendChild(buildTaskCard({time:'22:00', action:'report', business_type:'day', skip_holidays:true}));
+  container.appendChild(buildTaskCard({time:'22:00', action:'report', business_type:'day', skip_holidays:false}));
   updateTaskCount();
 }
 
@@ -805,21 +1008,28 @@ function collectTasks(){
   return Array.from(document.querySelectorAll('#tasks .task')).map(node => {
     const q = sel => node.querySelector(sel);
     const signSelect = q('.t-sign-type');
+    const action = q('.t-action').value;
+    const isSign = action === 'sign';
+    const business = q('.t-business').value;
+    const isMonthly = !isSign && business === 'month';
     return {
       name: q('.t-name').value.trim(),
       enabled: q('.t-enabled').checked,
-      skip_holidays: q('.t-skip-holidays').checked,
+      // 报告任务不参与周末/节假日跳过，统一写 false。
+      skip_holidays: isSign ? q('.t-skip-holidays').checked : false,
       time: q('.t-time').value || '07:00',
       window: q('.t-window').value.trim(),
-      weekday: Array.from(node.querySelectorAll('.t-day:checked')).map(cb => parseInt(cb.value, 10)),
-      month_day: parseInt(q('.t-month-day').value || '0', 10),
-      action: q('.t-action').value,
+      // 月报按「每月几号」执行，不使用星期；日报/周报按星期。
+      weekday: isMonthly
+        ? []
+        : Array.from(node.querySelectorAll('.t-day:checked')).map(cb => parseInt(cb.value, 10)),
+      month_day: isSign || isMonthly ? parseInt(q('.t-month-day').value || '0', 10) : 0,
+      action,
       sign_type: signSelect.value.trim(),
       remark: ((signSelect.selectedOptions[0] && signSelect.selectedOptions[0].dataset.key) || '').trim(),
       business_type: q('.t-business').value,
       role: q('.t-role').value.trim(),
       theme: q('.t-theme').value.trim(),
-      month: parseInt(q('.t-month').value || '1', 10),
       image: q('.t-image').value.trim(),
       content_file: q('.t-content-file').value.trim(),
       dry_run: q('.t-dryrun').checked,
@@ -865,8 +1075,13 @@ function collectConfig(){
       base_url: $('rep_base_url').value,
       api_key: $('rep_api_key').value, model: $('rep_model').value,
       role: $('rep_role').value,
+      identity: $('rep_identity').value,
+      theme: $('rep_theme').value,
       theme_day: $('rep_theme_day').value, theme_week: $('rep_theme_week').value,
       theme_month: $('rep_theme_month').value,
+      skip_weekend: $('rep_skip_weekend').checked,
+      weekend_report: $('rep_weekend_report').checked,
+      weekend_theme: $('rep_weekend_theme').value,
     },
     schedule: {
       enabled: $('sch_enabled').checked,
@@ -922,8 +1137,236 @@ async function loadState(){
   } catch (err) { setOut('读取失败: ' + err); }
 }
 
+/* ==================== 报告补写 ==================== */
+const BF_TYPES = [['day', '日报'], ['week', '周报'], ['month', '月报']];
+let BF_TIMER = null;
+let BF_DRAFTS = null;
+let BF_DISMISSED = 0;
+
+function bfEscape(text){
+  return String(text == null ? '' : text).replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function bfSelectedItems(){
+  return Array.from(document.querySelectorAll('.bf-item:checked')).map(el => ({
+    type: el.dataset.type,
+    start: el.dataset.start,
+    end: el.dataset.end,
+    label: el.dataset.label
+  }));
+}
+
+function bfUpdateSelection(){
+  const count = bfSelectedItems().length;
+  const btn = $('bfPreviewBtn');
+  if (btn) {
+    btn.disabled = count === 0;
+    btn.textContent = '生成预览（' + count + ' 篇）';
+  }
+}
+
+function bfSelectAll(checked){
+  document.querySelectorAll('.bf-item').forEach(el => { el.checked = checked; });
+  bfUpdateSelection();
+}
+
+function bfRenderStats(scan){
+  const stats = $('bfStats');
+  const lists = $('bfLists');
+  if (!scan) { stats.innerHTML = ''; lists.innerHTML = ''; return; }
+  const counts = scan.counts || {};
+  const submitted = scan.submitted || {};
+  stats.innerHTML = BF_TYPES.map(([key, label]) => {
+    const missing = counts[key] || 0;
+    const done = submitted[key] || 0;
+    return '<div class="field" style="border:1px solid var(--border-2);border-radius:8px;padding:14px">'
+      + '<div class="t">' + label + '缺失</div>'
+      + '<div style="font-size:30px;font-weight:600;line-height:1.2">' + missing
+      + '<span style="font-size:13px;font-weight:400;color:var(--text-3)"> 篇待补</span></div>'
+      + '<div class="hint" style="margin-top:4px">已提交 ' + done + ' 篇</div>'
+      + '</div>';
+  }).join('');
+  lists.innerHTML = BF_TYPES.map(([key, label]) => {
+    const items = (scan.items || {})[key] || [];
+    const pills = items.length
+      ? items.map(it => '<label class="day-pill" style="margin:3px 4px 0 0" title="勾选后可生成预览">'
+          + '<input type="checkbox" class="bf-item" data-type="' + key + '" data-start="' + it.start
+          + '" data-end="' + it.end + '" data-label="' + bfEscape(it.label) + '" onchange="bfUpdateSelection()">'
+          + '<span>' + bfEscape(it.label) + '</span></label>').join('')
+      : '<span class="hint">没有缺失</span>';
+    return '<div style="border:1px solid var(--border-2);border-radius:8px;padding:12px;max-height:340px;overflow:auto">'
+      + '<div style="font-weight:600;margin-bottom:8px">' + label + '缺失（' + items.length + '）</div>'
+      + pills + '</div>';
+  }).join('');
+  bfUpdateSelection();
+}
+
+function bfLog(text){ $('bfLog').textContent = text || '（暂无日志）'; }
+
+function bfSummaryText(summary){
+  if (!summary) return '';
+  const lines = [];
+  lines.push('总数 ' + (summary.total || 0) + ' | 成功 ' + (summary.success || 0)
+    + ' | 失败 ' + (summary.failed || 0) + ' | 跳过 ' + (summary.skipped || 0));
+  (summary.details || []).forEach(item => {
+    lines.push((item.ok ? '[OK] ' : '[FAIL] ') + item.label + ' ' + (item.message || ''));
+  });
+  return lines.join('\n');
+}
+
+function bfApplyJob(job){
+  if (!job) return false;
+  const busy = ['scanning', 'previewing', 'submitting', 'running'].indexOf(job.phase) >= 0;
+  const scanBtn = $('bfScanBtn');
+  if (scanBtn) scanBtn.disabled = busy;
+  const previewBtn = $('bfPreviewBtn');
+  if (previewBtn) previewBtn.disabled = busy || bfSelectedItems().length === 0;
+  const pct = job.total ? Math.round(job.done / job.total * 100) : 0;
+  const suffix = job.total ? '（' + job.done + '/' + job.total + '，' + pct + '%）' : '';
+  const parts = [job.message || ''];
+  if (suffix) parts.push(suffix);
+  if (job.started_at) parts.push('开始于 ' + job.started_at);
+  $('bfProgress').textContent = parts.filter(Boolean).join(' ');
+  if (job.scan) bfRenderStats(job.scan);
+  if (job.phase === 'error') bfLog('执行失败: ' + (job.error || '未知错误'));
+  else if (job.summary) bfLog(bfSummaryText(job.summary));
+  else if (job.phase === 'done' && !job.draft_count) bfLog(job.message || '');
+  const reopen = $('bfReopenBtn');
+  if (reopen) reopen.style.display = job.draft_count > 0 ? '' : 'none';
+  if (job.phase === 'done' && job.draft_count > 0 && !BF_DRAFTS && job.draft_count !== BF_DISMISSED) {
+    bfLoadDraftsAndShow();
+  }
+  return busy;
+}
+
+async function bfPoll(){
+  try {
+    const res = await fetch('/api/backfill/status');
+    const data = await res.json();
+    const busy = data.ok ? bfApplyJob(data.job) : false;
+    if (!busy && BF_TIMER) { clearInterval(BF_TIMER); BF_TIMER = null; }
+  } catch (err) { /* 网络抖动时继续轮询 */ }
+}
+
+function bfStartPolling(){
+  bfPoll();
+  if (!BF_TIMER) BF_TIMER = setInterval(bfPoll, 2000);
+}
+
+async function startBackfillScan(){
+  try {
+    const res = await fetch('/api/backfill/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await res.json();
+    if (!data.ok) { toast(data.message || '启动失败', false); return; }
+    toast('开始扫描缺失报告');
+    bfLog('正在登录并读取报告列表与签到记录……');
+    bfStartPolling();
+  } catch (err) { toast('启动失败: ' + err, false); }
+}
+
+async function startBackfillPreview(){
+  const items = bfSelectedItems();
+  if (!items.length) { toast('请先勾选要补写的日期', false); return; }
+  BF_DISMISSED = 0;
+  try {
+    const res = await fetch('/api/backfill/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items })
+    });
+    const data = await res.json();
+    if (!data.ok) { toast(data.message || '启动失败', false); return; }
+    toast('正在生成 ' + items.length + ' 篇报告内容');
+    bfLog('正在生成报告内容，完成后会弹出预览……');
+    bfStartPolling();
+  } catch (err) { toast('启动失败: ' + err, false); }
+}
+
+async function bfLoadDraftsAndShow(){
+  try {
+    const res = await fetch('/api/backfill/drafts');
+    const data = await res.json();
+    if (!data.ok || !data.drafts || !data.drafts.length) return;
+    BF_DRAFTS = data.drafts;
+    bfRenderDrafts(data.drafts);
+    $('bfModal').classList.add('show');
+    bfLog('已生成 ' + data.drafts.length + ' 篇报告，等待确认提交。');
+  } catch (err) { toast('读取预览失败: ' + err, false); }
+}
+
+function bfRenderDrafts(drafts){
+  $('bfDraftList').innerHTML = drafts.map((draft, index) => {
+    const sections = (draft.sections || []).map((section, sIndex) => (
+      '<label class="field" style="margin-top:8px">'
+      + '<span class="t">' + bfEscape(section.title) + '</span>'
+      + '<textarea class="bf-draft-text" data-draft="' + index + '" data-section="' + sIndex
+      + '" rows="3" style="width:100%;resize:vertical;padding:8px;border:1px solid var(--border);border-radius:6px;font:inherit">'
+      + bfEscape(section.content) + '</textarea>'
+      + '</label>'
+    )).join('');
+    const sourceLabel = draft.source === 'ai' ? 'AI 生成' : '模板生成';
+    return '<div style="border:1px solid var(--border-2);border-radius:8px;padding:12px">'
+      + '<div style="display:flex;justify-content:space-between;align-items:center">'
+      + '<b>' + bfEscape(draft.type_label || draft.type) + ' · ' + bfEscape(draft.label) + '</b>'
+      + '<span class="chip">' + sourceLabel + '</span></div>'
+      + sections + '</div>';
+  }).join('');
+  $('bfConfirmBtn').textContent = '确认提交（' + drafts.length + ' 篇）';
+}
+
+function closeBfModal(){
+  if (BF_DRAFTS) BF_DISMISSED = BF_DRAFTS.length;
+  $('bfModal').classList.remove('show');
+  BF_DRAFTS = null;
+  $('bfDraftList').innerHTML = '';
+}
+
+async function confirmBackfillDrafts(){
+  if (!BF_DRAFTS) return;
+  const drafts = BF_DRAFTS.map((draft, index) => {
+    const sections = (draft.sections || []).map((section, sIndex) => {
+      const el = document.querySelector('.bf-draft-text[data-draft="' + index + '"][data-section="' + sIndex + '"]');
+      return { ...section, content: el ? el.value : section.content };
+    });
+    return { ...draft, sections };
+  });
+  const btn = $('bfConfirmBtn');
+  btn.disabled = true;
+  btn.textContent = '提交中…';
+  try {
+    const res = await fetch('/api/backfill/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ drafts })
+    });
+    const data = await res.json();
+    if (!data.ok) { toast(data.message || '提交失败', false); return; }
+    toast('开始提交 ' + drafts.length + ' 篇报告');
+    closeBfModal();
+    bfLog('正在提交报告……');
+    bfStartPolling();
+  } catch (err) {
+    toast('提交失败: ' + err, false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '确认提交';
+  }
+}
+
+async function stopBackfill(){
+  try {
+    const res = await fetch('/api/backfill/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await res.json();
+    toast(data.message || (data.ok ? '已请求停止' : '当前没有任务'), data.ok);
+  } catch (err) { toast('请求失败: ' + err, false); }
+}
+
 /* 初始化 */
 $('schoolModal').addEventListener('click', e => { if (e.target === e.currentTarget) closeSchoolPicker(); });
+$('bfModal').addEventListener('click', e => { if (e.target === e.currentTarget) closeBfModal(); });
+$('identityModal').addEventListener('click', e => { if (e.target === e.currentTarget) closeIdentityPreview(); });
 $('acc_school_id').addEventListener('input', updateSchoolHint);
 loadConfig();
 switchPanel('account');

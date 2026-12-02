@@ -35,6 +35,14 @@ from support.retention import write_json_atomic  # noqa: E402
 # 调度状态文件与配置文件同目录，记录每个任务最近一次成功执行日期。
 STATE_FILE_NAME = "scheduler_state.json"
 
+# 任务执行失败后的重试策略（默认值，可在 schedule 区块用
+# failed_retry_interval_minutes / failed_retry_max_attempts 覆盖）：
+#   - 失败不会写入 done，因此当天仍会在补跑窗口内重新触发；
+#   - 两次尝试之间默认间隔 10 分钟，给服务端限流留出冷却时间；
+#   - 每个任务每天最多自动重试 8 次，或直到签到时间窗口结束。
+FAILED_RETRY_INTERVAL_MINUTES = 10
+FAILED_RETRY_MAX_ATTEMPTS = 8
+
 WEEKDAY_LABELS = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
 
 
@@ -112,7 +120,7 @@ def save_state(state_path: Path, state: dict) -> None:
 
 
 def prune_state(state: dict, now: datetime, keep_days: int = 30) -> bool:
-    """裁剪状态文件，避免 planned / warned / last 无限累积。
+    """裁剪状态文件，避免 planned / warned / last / failed 无限累积。
 
     只保留最近 keep_days 天内的记录；跨天后旧日期条目对去重没有任何作用，
     长期运行（尤其是容器里）会让状态文件缓慢膨胀。
@@ -122,29 +130,14 @@ def prune_state(state: dict, now: datetime, keep_days: int = 30) -> bool:
     cutoff = today - timedelta(days=keep_days)
     changed = False
 
-    planned = state.get("planned")
-    if isinstance(planned, dict):
-        for name in list(planned):
-            entry = planned[name]
-            entry_date = _entry_date(entry)
+    for section_name in ("planned", "warned", "last", "failed"):
+        section = state.get(section_name)
+        if not isinstance(section, dict):
+            continue
+        for name in list(section):
+            entry_date = _entry_date(section[name])
             if entry_date is None or entry_date < cutoff:
-                planned.pop(name, None)
-                changed = True
-
-    warned = state.get("warned")
-    if isinstance(warned, dict):
-        for name in list(warned):
-            entry_date = _entry_date(warned[name])
-            if entry_date is None or entry_date < cutoff:
-                warned.pop(name, None)
-                changed = True
-
-    last = state.get("last")
-    if isinstance(last, dict):
-        for name in list(last):
-            entry_date = _entry_date(last[name])
-            if entry_date is None or entry_date < cutoff:
-                last.pop(name, None)
+                section.pop(name, None)
                 changed = True
 
     return changed
@@ -190,8 +183,9 @@ def matches_day(task, now: datetime, holiday_calendar=None) -> bool:  # type: ig
             target_day = min(task.month_day, days_in_month)
         if now.day != target_day:
             return False
-    if task.skip_holidays:
+    if task.skip_holidays and getattr(task, "action", "sign") == "sign":
         # 周末与法定节假日跳过；调休上班日（周末但需上班）照常执行。
+        # 报告任务不受此开关影响（日报/周报按星期选择，月报按每月几号）。
         from support.china_holidays import load_calendar
 
         today_calendar = (
@@ -241,16 +235,34 @@ def warn_if_window_missed(
     warned = state.setdefault("warned", {})
     if warned.get(task.name) == today:
         return
-    deadline = scheduled_datetime(now, planned_time) + timedelta(minutes=catch_up_minutes)
+    deadline = effective_deadline(task, now, planned_time, catch_up_minutes)
     if now <= deadline:
         return
     warned[task.name] = today
     save_state(state_path, state)
     log(
-        f"警告: 任务「{task.name}」今天的时间（{planned_time}）已超过补跑窗口"
-        f"（{catch_up_minutes} 分钟），今天不会自动执行；"
+        f"警告: 任务「{task.name}」今天的时间（{planned_time}）已超过补跑截止时间"
+        f"（{deadline.strftime('%H:%M')}），今天不会自动执行；"
         f'如需补签请执行: scheduler.py run --task "{task.name}"'
     )
+
+
+def effective_deadline(  # type: ignore[no-untyped-def]
+    task,
+    now: datetime,
+    planned_time: str,
+    catch_up_minutes: int,
+) -> datetime:
+    # 补跑截止时间取「计划时间 + catch_up_minutes」与「签到时间窗口结束」中较晚的一个：
+    # 签到窗口本身是有效签到时段，窗口内失败后仍应允许重试。
+    scheduled = scheduled_datetime(now, planned_time)
+    deadline = scheduled + timedelta(minutes=catch_up_minutes)
+    window_end_text = str(getattr(task, "window_end", "") or "").strip()
+    if window_end_text:
+        window_end_at = scheduled_datetime(now, window_end_text)
+        if window_end_at > scheduled:
+            deadline = max(deadline, window_end_at)
+    return deadline
 
 
 def is_due(  # type: ignore[no-untyped-def]
@@ -260,23 +272,73 @@ def is_due(  # type: ignore[no-untyped-def]
     state: dict,
     planned_time: str,
     holiday_calendar=None,
+    retry_interval_minutes: int = FAILED_RETRY_INTERVAL_MINUTES,
+    retry_max_attempts: int = FAILED_RETRY_MAX_ATTEMPTS,
 ) -> bool:
-    # 到点判定：日期范围匹配（含周末节假日开关）+ 已过计划时间 + 仍在补跑窗口内 + 今天尚未执行过。
+    # 到点判定：日期范围匹配（含周末节假日开关）+ 已过计划时间 + 仍在补跑窗口内 + 今天尚未成功执行。
     if not matches_day(task, now, holiday_calendar):
         return False
     scheduled = scheduled_datetime(now, planned_time)
     if now < scheduled:
         return False
-    if now - scheduled > timedelta(minutes=catch_up_minutes):
+    # 补跑截止时间与 warn_if_window_missed 共用同一套计算，避免提示与实际判定不一致。
+    if now > effective_deadline(task, now, planned_time, catch_up_minutes):
         return False
     today = now.strftime("%Y-%m-%d")
     if state.get("done", {}).get(task.name) == today:
         return False
-    return True
+    return failure_retry_ready(
+        task,
+        now,
+        state,
+        retry_interval_minutes,
+        retry_max_attempts,
+    )
+
+
+def failure_retry_ready(  # type: ignore[no-untyped-def]
+    task,
+    now: datetime,
+    state: dict,
+    retry_interval_minutes: int = FAILED_RETRY_INTERVAL_MINUTES,
+    retry_max_attempts: int = FAILED_RETRY_MAX_ATTEMPTS,
+) -> bool:
+    # 当天失败过的任务：次数用完或距上次失败不足最小间隔时，本轮不再触发。
+    entry = (state.get("failed") or {}).get(task.name)
+    if not isinstance(entry, dict) or entry.get("date") != now.strftime("%Y-%m-%d"):
+        return True
+    if int(entry.get("count", 0)) >= retry_max_attempts:
+        return False
+    last_text = str(entry.get("time", "")).strip()
+    if not last_text:
+        return True
+    try:
+        hour, minute, second = (int(part) for part in last_text.split(":"))
+        last_at = now.replace(
+            hour=hour, minute=minute, second=second, microsecond=0
+        )
+    except (TypeError, ValueError):
+        return True
+    return (now - last_at).total_seconds() >= retry_interval_minutes * 60
+
+
+def record_failure(state: dict, task, result_code: int, now: datetime) -> int:  # type: ignore[no-untyped-def]
+    # 失败只记入 failed，不写 done：否则一次限流失败会让当天任务彻底不再补跑。
+    today = now.strftime("%Y-%m-%d")
+    failed = state.setdefault("failed", {})
+    entry = failed.get(task.name)
+    if not isinstance(entry, dict) or entry.get("date") != today:
+        entry = {"date": today, "count": 0}
+    entry["count"] = int(entry.get("count", 0)) + 1
+    entry["time"] = now.strftime("%H:%M:%S")
+    entry["result_code"] = int(result_code)
+    failed[task.name] = entry
+    return int(entry["count"])
 
 
 def mark_done(state: dict, task, result_code: int, now: datetime) -> None:  # type: ignore[no-untyped-def]
     # 记录今天已执行及最近一次结果，防止同一任务被反复触发。
+    # 只有执行成功（result_code == 0）才会调用这里。
     today = now.strftime("%Y-%m-%d")
     state.setdefault("done", {})[task.name] = today
     state.setdefault("last", {})[task.name] = {
@@ -284,6 +346,10 @@ def mark_done(state: dict, task, result_code: int, now: datetime) -> None:  # ty
         "time": now.strftime("%H:%M:%S"),
         "result_code": int(result_code),
     }
+    # 成功后清掉失败记录，避免失败计数影响下一天的判断。
+    failed = state.get("failed")
+    if isinstance(failed, dict):
+        failed.pop(task.name, None)
 
 
 def describe_task(task) -> str:  # type: ignore[no-untyped-def]
@@ -398,6 +464,18 @@ def warn_if_holiday_data_missing(  # type: ignore[no-untyped-def]
     )
 
 
+def _skip_weekend_daily_report(task, config, now: datetime) -> bool:  # type: ignore[no-untyped-def]
+    # 「周末不上班」且未开启「周末生成日报」时，周末不自动生成日报。
+    if getattr(task, "action", "") != "report" or getattr(task, "business_type", "") != "day":
+        return False
+    report = getattr(config, "report", None)
+    if report is None or not getattr(report, "skip_weekend", False):
+        return False
+    if getattr(report, "weekend_report", False):
+        return False
+    return now.weekday() >= 5
+
+
 def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
     # 单次扫描：找出并顺序执行所有到期任务，返回执行数量。
     from support.china_holidays import load_calendar
@@ -420,6 +498,8 @@ def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
     for task in schedule.tasks:
         if not matches_day(task, moment, holiday_calendar):
             continue
+        if _skip_weekend_daily_report(task, config, moment):
+            continue
         planned_time = planned_time_for(task, moment, state, state_path)
         if not is_due(
             task,
@@ -428,6 +508,8 @@ def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
             state,
             planned_time,
             holiday_calendar,
+            schedule.failed_retry_interval_minutes,
+            schedule.failed_retry_max_attempts,
         ):
             warn_if_window_missed(
                 task, moment, planned_time, schedule.catch_up_minutes, state, state_path
@@ -435,7 +517,22 @@ def run_due_tasks(config_path: str, dry_run: bool = False) -> int:
             continue
         result_code = execute_task(task, config_path, dry_run)
         if not dry_run:
-            mark_done(state, task, result_code, moment)
+            if result_code == 0:
+                mark_done(state, task, result_code, moment)
+            else:
+                attempt_count = record_failure(state, task, result_code, moment)
+                if attempt_count >= schedule.failed_retry_max_attempts:
+                    log(
+                        f"任务「{task.name}」今日已失败 {attempt_count} 次，"
+                        "达到自动重试上限，不再自动补跑；"
+                        f"可执行 python scheduler.py run --task \"{task.name}\" 手动补跑"
+                    )
+                else:
+                    log(
+                        f"任务「{task.name}」执行失败（第 {attempt_count} 次），"
+                        f"未标记为今日完成，将在 {schedule.failed_retry_interval_minutes} "
+                        "分钟后自动重试（直到签到窗口结束或达到重试上限）"
+                    )
             save_state(state_path, state)
         executed += 1
     return executed
@@ -450,6 +547,10 @@ def command_list(config_path: str) -> int:
     print("=" * 78)
     print(f"当前时间: {moment.strftime('%Y-%m-%d %H:%M:%S %Z')}  时区: {config.runtime.timezone_name}")
     print(f"总开关: {'启用' if schedule.enabled else '停用'}   补跑窗口: {schedule.catch_up_minutes} 分钟")
+    print(
+        f"失败重试: 每 {schedule.failed_retry_interval_minutes} 分钟一次，"
+        f"最多 {schedule.failed_retry_max_attempts} 次（或到签到窗口结束）"
+    )
     print("-" * 78)
     if not schedule.tasks:
         print("（时间表为空，请在配置 schedule.tasks 中或 Web 界面里添加任务）")
@@ -457,6 +558,7 @@ def command_list(config_path: str) -> int:
     state = load_state(state_path_for(config_path))
     today = moment.strftime("%Y-%m-%d")
     planned = state.get("planned", {})
+    failed = state.get("failed", {})
     for task in schedule.tasks:
         marks: list[str] = []
         if state.get("done", {}).get(task.name) == today:
@@ -464,6 +566,9 @@ def command_list(config_path: str) -> int:
         entry = planned.get(task.name)
         if isinstance(entry, dict) and entry.get("date") == today:
             marks.append(f"今日随机 {entry.get('time')}")
+        fail_entry = failed.get(task.name)
+        if isinstance(fail_entry, dict) and fail_entry.get("date") == today:
+            marks.append(f"今日失败 {fail_entry.get('count', 0)} 次待补跑")
         suffix = f"（{'，'.join(marks)}）" if marks else ""
         print("  " + describe_task(task) + suffix)
     return 0
@@ -512,7 +617,11 @@ def command_run(config_path: str, task_name: str, dry_run: bool) -> int:
         moment = now_in_timezone(config.runtime.timezone_name)
         state_path = state_path_for(config_path)
         state = load_state(state_path)
-        mark_done(state, matched, result_code, moment)
+        if result_code == 0:
+            mark_done(state, matched, result_code, moment)
+        else:
+            # 手动补跑失败同样不算完成，便于下次继续补跑。
+            record_failure(state, matched, result_code, moment)
         save_state(state_path, state)
     return result_code
 

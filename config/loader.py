@@ -33,6 +33,11 @@ DEFAULT_RESPONSE_CONSOLE_TRUNCATE = 1200
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30
 DEFAULT_RETRY_ATTEMPTS = 3
 DEFAULT_RETRY_INTERVAL_SECONDS = 5
+# 限流（HTTP 429/503）默认额外重试次数与单次等待上限：服务端按出口 IP 计时，
+# 固定 5 秒重试三次只会连续吃 429，必须给足退避预算。
+# 默认 4 次约覆盖 2.5 分钟；仍失败则交给调度器每 10 分钟重试一次，避免单次运行占满整个签到窗口。
+DEFAULT_RATE_LIMIT_ATTEMPTS = 4
+DEFAULT_RATE_LIMIT_MAX_INTERVAL_SECONDS = 300
 DEFAULT_SIGN_SUBMIT_DELAY_SECONDS = 3
 # 原始响应落盘目录的默认保留上限（数量 / 天数），用于控制长期运行的磁盘占用。
 DEFAULT_RAW_RESPONSE_MAX_FILES = 50
@@ -49,9 +54,16 @@ DEFAULT_DEVICE_MODEL = "iPhone"
 DEFAULT_TLS_IMPERSONATE = "safari_ios"
 # 时间表与报告默认值。
 DEFAULT_CATCH_UP_MINUTES = 30
+# 任务失败后的自动重试：默认每 10 分钟一次，每天最多 8 次（同时受签到窗口结束时间约束）。
+DEFAULT_FAILED_RETRY_INTERVAL_MINUTES = 10
+DEFAULT_FAILED_RETRY_MAX_ATTEMPTS = 8
 DEFAULT_REPORT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_REPORT_MODEL = "gpt-4o-mini"
-DEFAULT_REPORT_ROLE = "实习生"
+DEFAULT_REPORT_ROLE = "幼儿园小班老师实习生"
+# 报告总主题默认值：所有报告类型共用的兜底主题。
+DEFAULT_REPORT_THEME = "在幼儿园做小班实习生老师"
+# 周末日报主题默认值（开启「周末生成日报」后使用）。
+DEFAULT_WEEKEND_THEME = "在家反思和学习，提升自己"
 # 这两个默认环境变量名分别对应整包 Secret JSON 和 GitHub Actions 手动输入的强制推送开关。
 DEFAULT_SECRET_OVERRIDES_ENV_NAME = "XIXUNYUN_SECRET_OVERRIDES_JSON"
 DEFAULT_FORCE_PUSH_ENV_NAME = "XIXUNYUN_FORCE_PUSH"
@@ -123,6 +135,8 @@ def load_config(
             "request_timeout_seconds",
             "retry_attempts",
             "retry_interval_seconds",
+            "rate_limit_attempts",
+            "rate_limit_max_interval_seconds",
             "sign_submit_delay_seconds",
         ],
         "runtime",
@@ -193,6 +207,19 @@ def load_config(
             "retry_interval_seconds",
             default=DEFAULT_RETRY_INTERVAL_SECONDS,
             minimum=0,
+        ),
+        # 限流场景的独立预算：429/503 时按 Retry-After 或指数退避延长等待。
+        rate_limit_attempts=_read_int_setting(
+            runtime_section,
+            "rate_limit_attempts",
+            default=DEFAULT_RATE_LIMIT_ATTEMPTS,
+            minimum=0,
+        ),
+        rate_limit_max_interval_seconds=_read_int_setting(
+            runtime_section,
+            "rate_limit_max_interval_seconds",
+            default=DEFAULT_RATE_LIMIT_MAX_INTERVAL_SECONDS,
+            minimum=1,
         ),
         sign_submit_delay_seconds=_read_int_setting(
             runtime_section,
@@ -454,12 +481,20 @@ def load_config(
             source_map,
             DEFAULT_REPORT_ROLE,
         ),
-        theme=_resolve_value(
+        identity=_resolve_value(
+            report_section,
+            secret_overrides,
+            ["report", "identity"],
+            is_github_actions,
+            source_map,
+        ),
+        theme=_resolve_value_with_default(
             report_section,
             secret_overrides,
             ["report", "theme"],
             is_github_actions,
             source_map,
+            DEFAULT_REPORT_THEME,
         ),
         theme_day=_resolve_value(
             report_section,
@@ -481,6 +516,16 @@ def load_config(
             ["report", "theme_month"],
             is_github_actions,
             source_map,
+        ),
+        # 周末策略：plain 布尔/文本，不做 Secret 覆盖。
+        skip_weekend=_read_bool_setting(
+            report_section, "skip_weekend", default=False
+        ),
+        weekend_report=_read_bool_setting(
+            report_section, "weekend_report", default=False
+        ),
+        weekend_theme=_read_text_setting(
+            report_section, "weekend_theme", DEFAULT_WEEKEND_THEME
         ),
     )
 
@@ -810,10 +855,23 @@ def _apply_field_overrides(
 
 
 def _parse_schedule_config(section: dict[str, Any]) -> ScheduleConfig:
-    # 时间表整体解析：enabled 总开关、catch_up_minutes 补跑窗口、tasks 任务列表。
+    # 时间表整体解析：enabled 总开关、catch_up_minutes 补跑窗口、
+    # 失败重试间隔与次数、tasks 任务列表。
     enabled = _read_bool_setting(section, "enabled", default=True)
     catch_up_minutes = _read_int_setting(
         section, "catch_up_minutes", default=DEFAULT_CATCH_UP_MINUTES, minimum=0
+    )
+    failed_retry_interval_minutes = _read_int_setting(
+        section,
+        "failed_retry_interval_minutes",
+        default=DEFAULT_FAILED_RETRY_INTERVAL_MINUTES,
+        minimum=1,
+    )
+    failed_retry_max_attempts = _read_int_setting(
+        section,
+        "failed_retry_max_attempts",
+        default=DEFAULT_FAILED_RETRY_MAX_ATTEMPTS,
+        minimum=1,
     )
     raw_tasks = section.get("tasks", [])
     if not isinstance(raw_tasks, list):
@@ -822,7 +880,11 @@ def _parse_schedule_config(section: dict[str, Any]) -> ScheduleConfig:
     for index, raw_task in enumerate(raw_tasks):
         tasks.append(_parse_schedule_task(raw_task, index))
     return ScheduleConfig(
-        enabled=enabled, catch_up_minutes=catch_up_minutes, tasks=tasks
+        enabled=enabled,
+        catch_up_minutes=catch_up_minutes,
+        failed_retry_interval_minutes=failed_retry_interval_minutes,
+        failed_retry_max_attempts=failed_retry_max_attempts,
+        tasks=tasks,
     )
 
 
@@ -1241,6 +1303,10 @@ def _validate_config(
         raise ConfigError("retry_attempts 不能小于 1")
     if runtime.retry_interval_seconds < 0:
         raise ConfigError("retry_interval_seconds 不能小于 0")
+    if runtime.rate_limit_attempts < 0:
+        raise ConfigError("rate_limit_attempts 不能小于 0")
+    if runtime.rate_limit_max_interval_seconds < 1:
+        raise ConfigError("rate_limit_max_interval_seconds 不能小于 1")
     if runtime.sign_submit_delay_seconds < 0:
         raise ConfigError("sign_submit_delay_seconds 不能小于 0")
 

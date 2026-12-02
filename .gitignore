@@ -10,7 +10,11 @@ config/config.json.saving
 config/device_identity.json
 config/scheduler_state.json
 config/report_history.json
+config/report_index.json
 config/holidays.json
+# 逆向样本目录（IPA/APK 等二进制样本，不入库）
+app/
+# 本地运行产物
 logs/
 dist/
 *.har

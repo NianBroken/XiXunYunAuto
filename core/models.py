@@ -46,6 +46,11 @@ class RuntimeOptions:
     # proxy 表示接口请求使用的代理（留空=直连）；境外出口 IP 会被服务端地域限制拦截。
     # 支持 http://host:port、socks5://host:port、socks5h://host:port。
     proxy: str = ""
+    # rate_limit_attempts 表示遇到 HTTP 429/503 限流时额外允许的尝试次数。
+    # 限流按出口 IP 计时，固定短间隔重试无效，因此这部分预算单独计算。
+    rate_limit_attempts: int = 4
+    # rate_limit_max_interval_seconds 表示限流退避时单次等待的上限秒数。
+    rate_limit_max_interval_seconds: int = 300
 
 
 @dataclass(slots=True)
@@ -162,8 +167,12 @@ class ScheduleConfig:
     enabled: bool
     # catch_up_minutes 表示错过计划时间后的补跑窗口（分钟）。
     catch_up_minutes: int
+    # failed_retry_interval_minutes 表示任务执行失败后，下一次自动重试的最小间隔（分钟）。
+    failed_retry_interval_minutes: int = 10
+    # failed_retry_max_attempts 表示任务每天允许的自动重试次数上限。
+    failed_retry_max_attempts: int = 8
     # tasks 保存全部任务定义。
-    tasks: list[ScheduleTaskConfig]
+    tasks: list[ScheduleTaskConfig] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -177,12 +186,21 @@ class ReportConfig:
     model: str
     # role 表示默认实习岗位角色。
     role: str
-    # theme 表示通用兜底主题（可选，旧配置兼容用）。
+    # identity 表示「自我身份提示词」：由岗位角色自动生成、用户可修改，
+    # 生成报告时会注入提示词，强化模型对身份与主题的认知。
+    identity: str
+    # theme 表示报告总主题（所有类型共用的兜底主题）。
     theme: str
     # theme_day / theme_week / theme_month 表示日报/周报/月报各自单独设置的默认主题。
     theme_day: str
     theme_week: str
     theme_month: str
+    # skip_weekend 表示「周末不上班」：开启后周末不计入应写日报的日期。
+    skip_weekend: bool = False
+    # weekend_report 表示「周末生成日报」：仅在 skip_weekend 开启时生效。
+    weekend_report: bool = False
+    # weekend_theme 表示周末日报使用的主题。
+    weekend_theme: str = "在家反思和学习，提升自己"
 
 
 @dataclass(slots=True)
@@ -275,6 +293,8 @@ class ApiCallResult:
     json_body: Any | None
     # error_text 保存请求异常或回退失败时的错误说明。
     error_text: str
+    # retry_after_seconds 保存服务端 Retry-After 建议等待秒数，仅 429/503 等限流响应会填值。
+    retry_after_seconds: float | None = None
 
     @property
     def code(self) -> Any:

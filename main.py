@@ -9,7 +9,12 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from api.client import ApiClient, format_business_error, is_geo_blocked
+from api.client import (
+    ApiClient,
+    format_business_error,
+    is_geo_blocked,
+    is_rate_limited,
+)
 from api.endpoints import (
     APP_PACKAGE_ID,
     LOGIN_ENDPOINT,
@@ -179,6 +184,9 @@ def main(config_overrides: dict[str, str] | None = None) -> int:
             config.runtime.retry_attempts,
             config.runtime.retry_interval_seconds,
             logger,
+            # 429/503 限流时追加的独立重试预算，等待时间按 Retry-After 或指数退避计算。
+            rate_limit_attempts=config.runtime.rate_limit_attempts,
+            max_interval_seconds=config.runtime.rate_limit_max_interval_seconds,
         )
 
         # 参考 HAR 复刻真实客户端的接口特征：解析实际使用的版本号并固定设备标识。
@@ -827,7 +835,9 @@ def resolve_school_id(
             return True, "学校名称精确匹配失败，未找到对应学校"
         return False, ""
 
-    result = retry_manager.execute("学校 ID 获取", action, should_retry)
+    result = retry_manager.execute(
+        "学校 ID 获取", action, should_retry, is_rate_limited=is_rate_limited
+    )
     matched_school_id = find_school_id(result.json_body, target_school_name)
     if not matched_school_id:
         # 重试结束后仍然找不到学校时，会直接视为当前阶段失败。
@@ -975,7 +985,9 @@ def login_account(
             return True, format_business_error(result)
         return False, ""
 
-    result = retry_manager.execute("账号登录", action, should_retry)
+    result = retry_manager.execute(
+        "账号登录", action, should_retry, is_rate_limited=is_rate_limited
+    )
     set_stage_result(
         snapshot,
         "login",
@@ -1058,7 +1070,9 @@ def query_sign_home(
             return True, format_business_error(result)
         return False, ""
 
-    result = retry_manager.execute(stage, action, should_retry)
+    result = retry_manager.execute(
+        stage, action, should_retry, is_rate_limited=is_rate_limited
+    )
     set_stage_result(
         snapshot,
         stage_key,
@@ -1406,7 +1420,9 @@ def submit_sign(
             return False, ""
         return True, format_business_error(result)
 
-    result = retry_manager.execute("发起签到", action, should_retry)
+    result = retry_manager.execute(
+        "发起签到", action, should_retry, is_rate_limited=is_rate_limited
+    )
     # 阶段结果里会单独把 64032 归类为 repeated，方便最终状态和消息文案区分。
     submit_status = (
         "repeated" if result.code == 64032 else get_result_status(result)

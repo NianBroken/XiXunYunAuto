@@ -107,6 +107,8 @@ def build_services(config):  # type: ignore[no-untyped-def]
         config.runtime.retry_attempts,
         config.runtime.retry_interval_seconds,
         logger,
+        rate_limit_attempts=config.runtime.rate_limit_attempts,
+        max_interval_seconds=config.runtime.rate_limit_max_interval_seconds,
     )
     return client, retry_manager, logger
 
