@@ -734,6 +734,15 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         except ValueError:
             period_label = ""
 
+    # 推送里展示的报告周期：日报显示单日，周报/月报显示区间。
+    notify_period = (
+        start_date
+        if options.business_type == "day"
+        else f"{start_date} ~ {end_date}"
+    )
+
+    from messaging.report_notifier import notify_report
+
     # 2) 按需收集历史报告作为生成参考（默认关闭，任务里可单独开启）。
     reference_text = ""
     if options.reference_history:
@@ -758,9 +767,15 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
                 "[报告内容] 未配置 AI 接口 api_key"
                 "（可在配置 report.api_key 或环境变量 OPENAI_API_KEY 中填写）"
             )
+            notify_report(
+                config, options.business_type, notify_period, False, "未配置 AI 接口 Key"
+            )
             return 1
         if not model:
             print("[报告内容] 未配置模型名称（report.model）")
+            notify_report(
+                config, options.business_type, notify_period, False, "未配置模型名称"
+            )
             return 1
         print(f"[报告内容] 调用 AI 生成（{base_url} · {model}）……")
         try:
@@ -779,11 +794,15 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
             )
         except Exception as exc:  # noqa: BLE001
             print(f"[报告内容] AI 生成失败: {exc}")
+            notify_report(
+                config, options.business_type, notify_period, False, f"AI 生成失败: {exc}"
+            )
             return 1
         print("[报告内容] AI 生成完成")
 
     if not content:
         print("[报告内容] 生成结果为空，终止")
+        notify_report(config, options.business_type, notify_period, False, "生成结果为空")
         return 1
 
     # 4) 获取 token。
@@ -794,6 +813,9 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
             token = login_with_config(config, options.timeout)
         except Exception as exc:  # noqa: BLE001
             print(f"[登录] 失败: {exc}")
+            notify_report(
+                config, options.business_type, notify_period, False, f"登录失败: {exc}"
+            )
             return 1
         print("[登录] 成功")
     else:
@@ -858,9 +880,23 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         print(f"[提交] 响应: {(result.raw_text or '')[:500]}")
         if result.code != 20000:
             print("[提交] 报告提交失败，请根据响应信息检查参数或稍后重试")
+            notify_report(
+                config,
+                options.business_type,
+                notify_period,
+                False,
+                str(result.message or (result.raw_text or "")[:200] or result.code),
+            )
             return 1
 
         print("[提交] 报告提交成功")
+        notify_report(
+            config,
+            options.business_type,
+            notify_period,
+            True,
+            f"业务码 {result.code}",
+        )
         # 提交后回查列表，确认报告确实落库（服务端成功时 data 为空，无法直接拿到 id）。
         try:
             items, _ = api.search_page(options.business_type, page_no=1)

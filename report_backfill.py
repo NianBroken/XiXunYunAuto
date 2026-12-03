@@ -670,6 +670,13 @@ def submit_drafts(
             if progress:
                 progress(f"已提交 {position}/{len(drafts)}", position, len(drafts))
             time.sleep(SUBMIT_INTERVAL_SECONDS)
+        # 批量补写完成后发一条汇总推送（不逐篇刷屏）。
+        try:
+            from messaging.report_notifier import notify_report_batch
+
+            notify_report_batch(config, summary)
+        except Exception:  # noqa: BLE001
+            pass
         return summary
     finally:
         api.close()
