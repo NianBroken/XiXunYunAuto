@@ -677,6 +677,77 @@ def resolve_effective_theme(config, business_type: str, theme: str, start_date: 
     return theme
 
 
+def period_already_submitted(
+    config,  # type: ignore[no-untyped-def]
+    token: str,
+    business_type: str,
+    start_date: str,
+    end_date: str,
+) -> bool:
+    # 检查该周期是否已有报告：日报按天、周报按自然周、月报按自然月。
+    # 只对创建时间接近该周期的报告取详情，避免每次都全量拉取。
+    from report_api import ReportApi, week_range
+
+    try:
+        target_start = datetime.strptime(start_date, "%Y/%m/%d").date()
+    except ValueError:
+        return False
+    since_ts = int(
+        datetime(
+            target_start.year, target_start.month, target_start.day
+        ).timestamp()
+    ) - 7 * 86400
+
+    api = ReportApi(config, token=token)
+    try:
+        page_no = 1
+        while page_no <= 10:
+            items, total = api.search_page(business_type, page_no=page_no)
+            if not items:
+                break
+            oldest = None
+            for item in items:
+                try:
+                    created = int(str(item.get("create_time") or 0))
+                except (TypeError, ValueError):
+                    created = 0
+                if created and (oldest is None or created < oldest):
+                    oldest = created
+                if created and created < since_ts:
+                    continue
+                report_id = str(item.get("id") or "").strip()
+                if not report_id:
+                    continue
+                try:
+                    detail = api.detail(report_id)
+                except Exception:  # noqa: BLE001
+                    continue
+                if detail.start_date is None:
+                    continue
+                if business_type == "day" and detail.start_date == target_start:
+                    return True
+                if (
+                    business_type == "week"
+                    and week_range(detail.start_date)[0]
+                    == week_range(target_start)[0]
+                ):
+                    return True
+                if (
+                    business_type == "month"
+                    and (detail.start_date.year, detail.start_date.month)
+                    == (target_start.year, target_start.month)
+                ):
+                    return True
+            if oldest is not None and oldest < since_ts:
+                break
+            if page_no * 50 >= total:
+                break
+            page_no += 1
+        return False
+    finally:
+        api.close()
+
+
 def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
     # 报告生成与提交的完整执行入口：命令行与调度器共用同一份实现。
     import main as app
@@ -743,7 +814,49 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
 
     from messaging.report_notifier import notify_report
 
-    # 2) 按需收集历史报告作为生成参考（默认关闭，任务里可单独开启）。
+    # 2) 先获取 token：后面的重复检查需要调用报告列表接口。
+    #    优先复用保存的登录会话，避免每次执行都重新登录把手机端挤下线。
+    from support.session_store import load_token
+
+    token = options.token.strip()
+    if token:
+        print("[登录] 已使用提供的 token")
+    else:
+        token = load_token(config.config_path)
+        if token:
+            print("[登录] 已复用保存的登录会话")
+        else:
+            print("[登录] 正在登录习讯云获取 token……")
+            try:
+                token = login_with_config(config, options.timeout)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[登录] 失败: {exc}")
+                notify_report(
+                    config, options.business_type, notify_period, False, f"登录失败: {exc}"
+                )
+                return 1
+            print("[登录] 成功")
+
+    # 3) 重复检查：同一周期已有报告时直接跳过，避免重启/重试导致重复提交。
+    if not options.dry_run:
+        try:
+            if period_already_submitted(
+                config, token, options.business_type, start_date, end_date
+            ):
+                print(
+                    f"[提交] {REPORT_NAME.get(options.business_type, '报告')}"
+                    f" {notify_period} 已存在，跳过本次提交"
+                )
+                return 0
+        except Exception as exc:  # noqa: BLE001
+            print(f"[重复检查] 检查失败，继续正常流程: {exc}")
+
+    # 检查过程可能刷新过会话，提交前重新读取一次磁盘 token。
+    fresh_token = load_token(config.config_path)
+    if fresh_token:
+        token = fresh_token
+
+    # 4) 按需收集历史报告作为生成参考（默认关闭，任务里可单独开启）。
     reference_text = ""
     if options.reference_history:
         reference_text = collect_reference_context(
@@ -804,22 +917,6 @@ def run_report_pipeline(options: ReportOptions, config_path: str) -> int:
         print("[报告内容] 生成结果为空，终止")
         notify_report(config, options.business_type, notify_period, False, "生成结果为空")
         return 1
-
-    # 4) 获取 token。
-    token = options.token.strip()
-    if not token:
-        print("[登录] 正在登录习讯云获取 token……")
-        try:
-            token = login_with_config(config, options.timeout)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[登录] 失败: {exc}")
-            notify_report(
-                config, options.business_type, notify_period, False, f"登录失败: {exc}"
-            )
-            return 1
-        print("[登录] 成功")
-    else:
-        print("[登录] 已使用提供的 token")
 
     # 5) 上传附件（可选，多张图片的 uri 用逗号拼接）。
     attachment_uris: list[str] = []
